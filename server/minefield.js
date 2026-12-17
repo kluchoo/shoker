@@ -37,7 +37,7 @@ const ERRORS = {
   bidRange: "Stawka od 1 do liczby kart na stole",
   bidLow: "Musisz przebić obecną stawkę",
   mustBid: "Nie masz kart, musisz licytować",
-  ownFirst: "Najpierw odkryj swoją pierwszą kartę",
+  ownFirst: "Najpierw odkryj kartę ze swojego stosu",
   stackDone: "Ten stos jest już odkryty",
   unknownAct: "Nieznana akcja",
   notEnoughPlayers: "Za mało graczy.",
@@ -343,6 +343,8 @@ function createMinefield(random = Math.random, onChange = () => {}, options = {}
     table.turnId = playerId;
     table.revealerId = playerId;
     table.found = 0;
+    // Pierwsze odkrycie musi być z własnego stosu (wierzchnia karta), potem dowolny stos.
+    table.ownDone = false;
     bump(table.gameStats.reveals, playerId);
     bump(table.nightStats.reveals, playerId);
   }
@@ -388,14 +390,10 @@ function createMinefield(random = Math.random, onChange = () => {}, options = {}
     if (table.revealerId !== player.id) return fail("notYourTurn");
     const owner = find(ownerId);
     if (!owner || owner.status !== "playing") return fail("playerMissing");
-    let index;
-    if (!player.revealed[0]) {
-      if (owner.id !== player.id) return fail("ownFirst");
-      index = 0;
-    } else {
-      index = topHidden(owner);
-      if (index < 0) return fail("stackDone");
-    }
+    if (!table.ownDone && owner.id !== player.id) return fail("ownFirst");
+    const index = topHidden(owner);
+    if (index < 0) return fail("stackDone");
+    table.ownDone = true;
     owner.revealed[index] = true;
     const card = owner.stack[index];
     if (card === "O") {
@@ -657,7 +655,7 @@ function createMinefield(random = Math.random, onChange = () => {}, options = {}
       pass(find(table.turnId));
     } else if (table.phase === "reveal") {
       const player = find(table.revealerId);
-      const target = !player.revealed[0] ? player : pick(inRound().filter((item) => topHidden(item) >= 0));
+      const target = !table.ownDone ? player : pick(inRound().filter((item) => topHidden(item) >= 0));
       reveal(player, target.id);
     } else if (table.phase === "result") {
       advance();
@@ -718,10 +716,10 @@ function createMinefield(random = Math.random, onChange = () => {}, options = {}
         revealerId: table.revealerId,
         found: table.found,
         need: table.bid ? table.bid.amount : 0,
-        ownFirstDone: !!(revealer && revealer.revealed[0]),
+        ownFirstDone: !!table.ownDone,
         targets:
           table.phase === "reveal" && revealer
-            ? revealer.revealed[0]
+            ? table.ownDone
               ? live.filter((player) => topHidden(player) >= 0).map((player) => player.id)
               : [revealer.id]
             : [],

@@ -35,11 +35,11 @@ const STRINGS = {
     seatNick: "Twój nick",
     rulesHead: "Jak się gra",
     rules:
-      "Każdy ma 3 Ogórki i 2 Kieliszki. Wszyscy kładą kartę zakrytą, potem po kolei dokładacie albo ktoś licytuje, ile Ogórków odkryje. Kto wygra licytację, odkrywa: najpierw swoją pierwszą kartę, potem dowolne stosy. Trafisz Kieliszek, to pijesz i tracisz losową kartę.",
+      "Każdy ma 3 Ogórki i 2 Kieliszki. Wszyscy kładą kartę zakrytą, potem po kolei dokładacie albo ktoś licytuje, ile Ogórków odkryje. Kto wygra licytację, odkrywa: najpierw wierzchnią kartę ze swojego stosu, potem dowolne stosy. Trafisz Kieliszek, to pijesz i tracisz losową kartę.",
     placeKicker: "Wszyscy naraz",
     firstCard: "Pierwsza karta",
     placeTitle: "Którą kartę kładziesz?",
-    placeHint: "Runda rusza, gdy położą wszyscy. Tę kartę odkrywasz pierwszą, jeśli wygrasz licytację.",
+    placeHint: "Runda rusza, gdy położą wszyscy. Jeśli wygrasz licytację, zaczynasz odkrywanie od swojego stosu.",
     placeBtn: "Połóż {card} zakryty",
     placed: "Położone",
     waitingFor: "Czekamy na: {names}",
@@ -84,10 +84,10 @@ const STRINGS = {
     progress: "{a} z {b} Ogórków",
     ifDone: "+{n} pkt, jeśli dojdziesz",
     ifDoneOther: "+{n} pkt dla {nick}",
-    tapOwn: "Najpierw odkryj swoją pierwszą kartę.",
+    tapOwn: "Najpierw odkryj kartę ze swojego stosu.",
     tapAny: "Stuknij dowolny stos, żeby odkryć jego wierzchnią kartę.",
     tap: "stuknij",
-    firstDone: "pierwsza karta ✓",
+    firstDone: "własna karta ✓",
     hidden: "{n} zakr.",
     success: "{nick} +{n} pkt",
     successHint: "Same Ogórki. Brawo!",
@@ -168,11 +168,11 @@ const STRINGS = {
     seatNick: "Your nick",
     rulesHead: "How to play",
     rules:
-      "Everyone has 3 Pickles and 2 Shot glasses. All place a card face down, then in turn you add a card or someone bids how many Pickles they can reveal. The highest bidder reveals: their own first card, then any stacks. Hit a Shot glass and you drink and lose a random card.",
+      "Everyone has 3 Pickles and 2 Shot glasses. All place a card face down, then in turn you add a card or someone bids how many Pickles they can reveal. The highest bidder reveals: the top card of their own stack first, then any stacks. Hit a Shot glass and you drink and lose a random card.",
     placeKicker: "Everyone at once",
     firstCard: "First card",
     placeTitle: "Which card do you place?",
-    placeHint: "The round starts when everyone has placed. You reveal this card first if you win the bid.",
+    placeHint: "The round starts when everyone has placed. If you win the bid, you start revealing from your own stack.",
     placeBtn: "Place {card} face down",
     placed: "Placed",
     waitingFor: "Waiting for: {names}",
@@ -217,10 +217,10 @@ const STRINGS = {
     progress: "{a} of {b} Pickles",
     ifDone: "+{n} pts if you make it",
     ifDoneOther: "+{n} pts for {nick}",
-    tapOwn: "First reveal your own first card.",
+    tapOwn: "First reveal a card from your own stack.",
     tapAny: "Tap any stack to reveal its top card.",
     tap: "tap",
-    firstDone: "first card ✓",
+    firstDone: "own card ✓",
     hidden: "{n} hidden",
     success: "{nick} +{n} pts",
     successHint: "All Pickles. Nice!",
@@ -354,6 +354,16 @@ export function mfCardSvg(kind, label = true) {
     </svg>`;
   }
   return `<span class="mf-back" aria-hidden="true"></span>`;
+}
+
+// Chipy z ustawieniami stołu na ekranie dołączania (menu.js), zamiast pól pokera.
+export function mfChipsHtml(state) {
+  const set = state.settings || {};
+  return `
+    <span class="chip gold">${esc(s("target", { n: set.target }))}</span>
+    <span class="chip">${esc(`${s("setHit")}: ${s("glasses", { n: drinkNumber(set.hitDrinks) })}`)}</span>
+    <span class="chip">${esc(`${s("setLose")}: ${s("glasses", { n: drinkNumber(set.loseDrinks) })}`)}</span>
+  `;
 }
 
 // ---------- Stan UI (lokalny, nie z serwera) ----------

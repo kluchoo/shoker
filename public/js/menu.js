@@ -1,6 +1,7 @@
 import { esc } from "./format.js";
 import { t } from "./i18n.js";
 import { avatarHtml, cardFaceHtml, icon, isVirtual } from "./ui.js";
+import { mfChipsHtml } from "./minefield.js";
 
 // Wejście do pokoju. Krok "join" to wpisanie nicku przy stole; krok "home" został jako stara biblioteka gier
 // (listę pokoi i tworzenie nowych pokazuje teraz rooms.js).
@@ -92,6 +93,7 @@ function roomLine(state) {
 }
 
 export function chipsHtml(state) {
+  if (state.game === "minefield") return mfChipsHtml(state);
   const s = state.settings;
   const finalEntry = s.finalEntry != null ? s.finalEntry : s.entry;
   return `

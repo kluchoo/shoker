@@ -310,3 +310,31 @@ test("losowe partie nie wywracają gry", () => {
     game.dispose();
   }
 });
+
+test("odkrywanie zaczyna się od wierzchniej karty własnego stosu, potem dowolny stos", () => {
+  const game = setup();
+  game.start("a");
+  placeAll(game, { a: "K", b: "K", c: "K" });
+  const starter = game.view("a").turnId;
+  // Zaczynający dokłada Ogórka na swój Kieliszek: odkrycie ma trafić w Ogórka (ostatnio położonego).
+  act(game, starter, { type: "add", card: "O" });
+  let turn = game.view("a").turnId;
+  while (turn !== starter) {
+    act(game, turn, { type: "add", card: "O" });
+    turn = game.view("a").turnId;
+  }
+  act(game, starter, { type: "bid", amount: 2 });
+  while (game.view("a").phase === "bid") act(game, game.view("a").turnId, { type: "pass" });
+  const other = ["a", "b", "c"].find((id) => id !== starter);
+  assert.strictEqual(game.act(starter, { type: "reveal", playerId: other }).code, "ownFirst");
+  act(game, starter, { type: "reveal", playerId: starter });
+  const view = game.view(starter);
+  const own = view.players.find((p) => p.id === starter).stack;
+  assert.deepStrictEqual(own.map((card) => card.revealed), [false, true]);
+  assert.strictEqual(view.reveal.found, 1);
+  assert.ok(view.reveal.ownFirstDone);
+  assert.ok(view.reveal.targets.includes(other));
+  act(game, starter, { type: "reveal", playerId: other });
+  assert.strictEqual(game.view(starter).result.type, "success");
+  game.dispose();
+});
