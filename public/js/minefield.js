@@ -4,6 +4,7 @@ import { esc, drinkNumber } from "./format.js";
 import { getLocale } from "./i18n.js";
 import { inApp } from "./app-bridge.js";
 import { avatarHtml, icon } from "./ui.js";
+import * as fx from "./minefield-fx.js";
 
 // Kolory linii na wykresie: po kolejności przy stole, żeby się nie powtarzały.
 const LINE_COLORS = ["#f4c56a", "#5aa9e6", "#b48cf0", "#f29ac0", "#7cc4a4", "#f29a7a", "#7fd0e0", "#e8e3d6"];
@@ -137,6 +138,10 @@ const STRINGS = {
     readyCount: "Gotowi: {a}/{b}",
     readyWait: "Czekamy na resztę ({a}/{b})",
     rounds: "{n} rund",
+    bnBid: "Licytacja!",
+    bnReveal: "Odkrywanie!",
+    boom: "BUM!",
+    risk: "Ryzyko",
     card_O: "Ogórek",
     card_K: "Kieliszek",
     cardAcc_O: "Ogórka",
@@ -270,6 +275,10 @@ const STRINGS = {
     readyCount: "Ready: {a}/{b}",
     readyWait: "Waiting for others ({a}/{b})",
     rounds: "{n} rounds",
+    bnBid: "Bidding!",
+    bnReveal: "Reveal!",
+    boom: "BOOM!",
+    risk: "Risk",
     card_O: "Pickle",
     card_K: "Shot glass",
     cardAcc_O: "a Pickle",
@@ -368,7 +377,7 @@ export function mfChipsHtml(state) {
 
 // ---------- Stan UI (lokalny, nie z serwera) ----------
 
-const ui = { selected: null, bidDraft: null, bidOpen: false, key: "", tab: "game", seen: new Set() };
+const ui = { selected: null, bidDraft: null, bidOpen: false, key: "", tab: "game", bump: false, beam: null };
 
 function resetUiIfNeeded(state) {
   const key = `${state.gameNumber}|${state.round}|${state.phase}|${state.turnId}|${state.bid ? state.bid.amount : 0}`;
@@ -398,24 +407,162 @@ function bidValue(state) {
   return Math.max(min, Math.min(max, value));
 }
 
+// Samo słowo z odmienionego liczebnika: "3 Ogórki" -> "Ogórki".
+function wordOf(key, n) {
+  return s(key, { n }).replace(String(n), "").trim();
+}
+
+// ---------- Co się zmieniło od ostatniego stanu (tylko do efektów, logika jest na serwerze) ----------
+
+let prev = null;
+const NO_FRESH = { first: false, round: false, phase: false, bid: false, result: false, drops: new Set(), opens: new Set() };
+let fr = NO_FRESH;
+
+function snapshot(state) {
+  const stacks = {};
+  const shown = {};
+  const passed = {};
+  state.players.forEach((p) => {
+    stacks[p.id] = p.stack.length;
+    shown[p.id] = p.stack.map((card, i) => (card.revealed ? i : -1)).filter((i) => i >= 0);
+    passed[p.id] = !!p.passed;
+  });
+  return { g: state.gameNumber, r: state.round, phase: state.phase, bid: state.bid ? state.bid.amount : 0, stacks, shown, passed };
+}
+
+function detect(state) {
+  const now = snapshot(state);
+  const old = prev;
+  prev = now;
+  const fresh = { first: !old, round: false, phase: false, bid: false, result: false, drops: new Set(), opens: new Set() };
+  const events = [];
+  if (!old) {
+    fresh.round = true;
+    fresh.phase = true;
+    return { fresh, events };
+  }
+  const sameRound = old.g === now.g && old.r === now.r;
+  if (!sameRound) fresh.round = true;
+  if (!sameRound || old.phase !== now.phase) {
+    fresh.phase = true;
+    fresh.result = now.phase === "result";
+    events.push({ type: "phase", from: old.phase });
+  }
+  if (!sameRound) return { fresh, events };
+  state.players.forEach((p) => {
+    if (now.stacks[p.id] > (old.stacks[p.id] || 0) && (now.phase === "place" || now.phase === "build" || now.phase === "bid")) {
+      fresh.drops.add(p.id);
+      events.push({ type: "drop", id: p.id });
+    }
+    const before = old.shown[p.id] || [];
+    now.shown[p.id].forEach((index) => {
+      if (before.includes(index)) return;
+      fresh.opens.add(`${p.id}|${index}`);
+      events.push({ type: "open", id: p.id, kind: p.stack[index].card });
+    });
+    if (now.passed[p.id] && !old.passed[p.id]) events.push({ type: "pass", id: p.id });
+  });
+  if (now.bid > old.bid && state.bid) {
+    fresh.bid = true;
+    events.push({ type: "bid", id: state.bid.playerId, amount: state.bid.amount });
+  }
+  return { fresh, events };
+}
+
+function later(ms, fn) {
+  setTimeout(fn, ms);
+}
+
+function playEvents(events, state, clientId) {
+  events.forEach((event) => {
+    if (event.type === "phase") {
+      if (state.phase === "place") {
+        fx.banner(s("round", { n: state.round }), "gold", s("firstCard"));
+        fx.sfx.whoosh();
+      } else if (state.phase === "bid" && state.bid) {
+        fx.banner(s("bnBid"), "hot", `${nickOf(state, state.bid.playerId)} · ${s("ogorkiN", { n: state.bid.amount })}`);
+        fx.sfx.whoosh();
+      } else if (state.phase === "reveal" && state.reveal) {
+        const mine = state.reveal.revealerId === clientId;
+        fx.banner(s("bnReveal"), "lime", mine ? s("revealYou") : s("revealOther", { nick: nickOf(state, state.reveal.revealerId) }));
+        fx.sfx.whoosh();
+      } else if (state.phase === "result" && state.result && state.result.type === "success") {
+        later(700, () => {
+          fx.confetti();
+          fx.sfx.win();
+          fx.buzz([30, 40, 30, 40, 80]);
+        });
+      } else if (state.phase === "result" && state.result) {
+        later(1000, () => fx.shake(false));
+      } else if (state.phase === "gameEnd") {
+        fx.sfx.fanfare();
+        fx.confetti(140);
+        later(500, () => fx.fireworks(8));
+      }
+    } else if (event.type === "drop") {
+      const at = fx.seatPoint(event.id);
+      later(260, () => {
+        fx.dust(at.x, at.y);
+        fx.sfx.drop();
+      });
+    } else if (event.type === "open") {
+      const at = fx.seatPoint(event.id);
+      fx.sfx.flip();
+      if (event.kind === "K") {
+        later(330, () => {
+          fx.explosion(at.x, at.y);
+          fx.flash("red");
+          fx.shake(true);
+          fx.sfx.boom();
+          fx.buzz([80, 40, 260]);
+          fx.floatText(at.x, at.y - 30, s("boom"), "hot big");
+        });
+      } else {
+        const found = state.reveal ? state.reveal.found : 1;
+        const last = state.phase === "result";
+        later(300, () => {
+          fx.pickleBurst(at.x, at.y, last ? 1.5 : 1);
+          fx.sfx.ding(found);
+          fx.buzz(18);
+          fx.floatText(at.x, at.y - 30, "+1", "lime");
+        });
+      }
+    } else if (event.type === "bid") {
+      const at = fx.seatPoint(event.id);
+      fx.floatText(at.x, at.y - 34, `${event.amount}!`, "gold");
+      fx.sfx.bid(event.amount);
+    } else if (event.type === "pass") {
+      const at = fx.seatPoint(event.id);
+      fx.floatText(at.x, at.y - 34, s("passed").toUpperCase(), "mute");
+      fx.sfx.pass();
+    }
+  });
+}
+
 // ---------- Kliknięcia ----------
 
 // Zwraca true, gdy kliknięcie było nasze. emit(event, payload) wysyła do serwera, rerender() odświeża widok.
 export function minefieldClick(button, state, { emit, rerender }) {
   const act = button.dataset.act;
   if (!act || !act.startsWith("mf")) return false;
+  fx.unlock();
   if (act === "mf-pick") {
     ui.selected = button.dataset.card;
+    fx.sfx.tick(button.dataset.card === "K" ? 0 : 3);
     rerender();
   } else if (act === "mf-bid-open") {
     ui.bidOpen = true;
     ui.bidDraft = state.minBid;
+    ui.bump = true;
+    fx.sfx.tick(2);
     rerender();
   } else if (act === "mf-bid-close") {
     ui.bidOpen = false;
     rerender();
   } else if (act === "mf-step") {
     ui.bidDraft = bidValue(state) + Number(button.dataset.dir || 0);
+    ui.bump = true;
+    fx.sfx.tick(bidValue(state));
     rerender();
   } else if (act === "mf-tab") {
     ui.tab = button.dataset.tab === "night" ? "night" : "game";
@@ -441,9 +588,26 @@ export function minefieldClick(button, state, { emit, rerender }) {
 
 export function minefieldHtml(state, clientId, opts = {}) {
   resetUiIfNeeded(state);
-  if (state.phase === "lobby") return lobbyHtml(state, clientId, opts);
-  if (state.phase === "gameEnd") return summaryHtml(state, clientId);
-  return tableHtml(state, clientId);
+  const change = detect(state);
+  fr = change.fresh;
+  let html;
+  if (state.phase === "lobby") html = lobbyHtml(state, clientId, opts);
+  else if (state.phase === "gameEnd") html = summaryHtml(state, clientId);
+  else html = tableHtml(state, clientId);
+  fr = NO_FRESH;
+  ui.bump = false;
+  if (typeof requestAnimationFrame === "function") {
+    // Po podmianie HTML: wyrównaj zapętlone animacje i odpal efekty w miejscach graczy.
+    requestAnimationFrame(() => {
+      fx.syncLoops();
+      if (change.events.length) playEvents(change.events, state, clientId);
+    });
+  }
+  return html;
+}
+
+function bgHtml() {
+  return `<div class="mf-bg" aria-hidden="true"><i class="mf-bg-grid"></i><i class="mf-bg-glow"></i><i class="mf-bg-vig"></i></div>`;
 }
 
 function shareHtml(state, shareIndex) {
@@ -487,7 +651,7 @@ function lobbyHtml(state, clientId, opts) {
       bits.push(player.connected ? s("present") : s("offline"));
       if (player.wins) bits.push(s("wins", { n: player.wins }));
       return `
-        <div class="person">
+        <div class="person" style="--k:${index}">
           ${avatarHtml(player)}
           <span class="person-main"><b>${esc(player.nick)}</b><small class="${player.connected ? "" : "off"}">${esc(bits.join(" · "))}</small></span>
           ${player.owed ? `<span class="person-side">${esc(s("drank", { n: drinkNumber(player.owed) }))}</span>` : ""}
@@ -503,10 +667,19 @@ function lobbyHtml(state, clientId, opts) {
         </div>`;
     })
     .join("");
+  const tape = `${s("title")} · ${s("card_O")} +1 · ${s("card_K")} ! · `.toUpperCase();
   return `
-    <section class="lobby mf">
+    <section class="lobby mf mf-lobby${fr.phase ? " is-enter" : ""}">
+      ${bgHtml()}
+      <div class="mf-logo">
+        <span class="mf-logo-cards" aria-hidden="true">${mfCardSvg("O", false)}${mfCardSvg("K", false)}</span>
+        <div class="mf-logo-text">
+          <p class="kicker gold">${esc(host ? s("host") : s("guest"))}</p>
+          <h1 class="mf-logo-title" data-text="${esc(s("title"))}">${esc(s("title"))}</h1>
+        </div>
+      </div>
+      <div class="mf-tape" aria-hidden="true"><span>${esc(tape.repeat(4))}</span></div>
       <div class="lobby-head">
-        <p class="kicker gold">${esc(`${s("title")} · ${host ? s("host") : s("guest")}`)}</p>
         <h1 class="page-title">${esc(s("atTable", { n: state.players.length }))}</h1>
       </div>
       ${shareHtml(state, opts.shareIndex)}
@@ -536,81 +709,146 @@ function lobbyHtml(state, clientId, opts) {
       <div class="cta">
         ${
           host
-            ? `<button class="btn solid" type="button" data-act="start" ${state.host.start ? "" : "disabled"}>${esc(s("start"))}${icon("next")}</button>
+            ? `<button class="btn solid mf-go" type="button" data-act="start" ${state.host.start ? "" : "disabled"}>${esc(s("start"))}${icon("next")}</button>
                ${state.host.start ? "" : `<p class="hint">${esc(s("needPlayers", { n: state.host.minPlayers || 3 }))}</p>`}`
-            : `<p class="hint">${esc(s("waitStart"))}</p>`
+            : `<p class="hint mf-waitline">${esc(s("waitStart"))}</p>`
         }
       </div>
     </section>`;
 }
 
-function stackHtml(state, player, opts = {}) {
+function stackHtml(state, player) {
   const cards = player.stack || [];
   const shown = cards.slice(-5);
   const offset = cards.length - shown.length;
-  const big = opts.big ? " big" : "";
   const items = shown
     .map((card, i) => {
       const index = offset + i;
       const style = `--i:${i}`;
+      const drop = fr.drops.has(player.id) && index === cards.length - 1 ? " is-drop" : "";
       if (card.card) {
-        // Animujemy obrót tylko przy pierwszym pokazaniu tej karty.
-        const seenKey = `${state.gameNumber}|${state.round}|${player.id}|${index}`;
-        const fresh = card.revealed && !ui.seen.has(seenKey);
-        if (card.revealed) ui.seen.add(seenKey);
-        if (ui.seen.size > 400) ui.seen.clear();
-        return `<span class="mf-pc face${fresh ? " is-open" : ""}" style="${style}">${mfCardSvg(card.card, false)}</span>`;
+        // Obrót karty animujemy tylko wtedy, gdy właśnie ją odkryto.
+        const fresh = card.revealed && fr.opens.has(`${player.id}|${index}`);
+        return `<span class="mf-pc face ${card.card === "K" ? "is-k" : "is-o"}${fresh ? " is-open" : ""}" style="${style}">${mfCardSvg(card.card, false)}</span>`;
       }
-      return `<span class="mf-pc back${index === 0 ? " first" : ""}" style="${style}"></span>`;
+      return `<span class="mf-pc back${index === 0 ? " first" : ""}${drop}" style="${style}"></span>`;
     })
     .join("");
-  return `<span class="mf-stack${big}" style="--n:${shown.length}">${items || `<span class="mf-slot"></span>`}</span>`;
+  return `<span class="mf-stack" style="--n:${shown.length}">${items || `<span class="mf-slot"></span>`}</span>`;
 }
 
+// Gracze siedzą na elipsie; ty zawsze na dole, reszta po kolei zgodnie z ruchem wskazówek zegara.
 function seatsHtml(state, clientId, mode) {
   const seated = state.players.filter((player) => player.status === "playing" || player.status === "out");
-  const cols = mode === "reveal" ? Math.min(2, seated.length) : Math.min(4, Math.max(3, seated.length));
-  return `<div class="mf-felt${mode === "reveal" ? " is-reveal" : ""}" style="--cols:${cols}">
-    ${seated
-      .map((player) => {
-        const me = player.id === clientId;
-        let line = "";
-        let tone = "";
-        const classes = ["mf-seat"];
-        if (player.status === "out") {
-          classes.push("is-out");
-          line = "✕";
-        } else if (state.phase === "place") {
-          line = player.placed ? s("ready") : s("choosing");
-          tone = player.placed ? "safe" : "";
-        } else if (state.phase === "bid") {
-          if (player.passed) {
-            line = s("passed");
-            classes.push("is-passed");
-          } else if (state.bid && state.bid.playerId === player.id) {
-            line = s("lead", { n: state.bid.amount });
-            tone = "strong";
-          } else line = s("waits");
-        } else if (state.phase === "reveal" && state.reveal) {
-          const hidden = player.stack.filter((card) => !card.revealed).length;
-          line = player.id === state.reveal.revealerId && state.reveal.ownFirstDone ? s("firstDone") : s("hidden", { n: hidden });
-        } else {
-          line = s("cardsN", { n: player.stack.length });
-        }
-        if (player.turn) classes.push("is-turn");
-        const target = mode === "reveal" && state.reveal && state.reveal.targets.includes(player.id);
-        if (target) classes.push("is-target");
-        const inner = `
-          ${stackHtml(state, player, { big: mode === "reveal" })}
-          <b class="mf-nick">${esc(me ? s("you") : player.nick)}${player.starter ? ' <i class="mf-dot" title="start"></i>' : ""}</b>
-          <small class="${tone}">${esc(line)}</small>
-          <small class="mf-pts">${esc(s("pts", { n: player.points }))}</small>`;
-        if (target && state.reveal.revealerId === clientId) {
-          return `<button type="button" class="${classes.join(" ")}" data-act="mf" data-type="reveal" data-id="${esc(player.id)}">${inner}<span class="mf-tap">${esc(s("tap"))}</span></button>`;
-        }
-        return `<div class="${classes.join(" ")}">${inner}</div>`;
-      })
-      .join("")}
+  const n = seated.length || 1;
+  const mine = Math.max(0, seated.findIndex((player) => player.id === clientId));
+  const target = Math.max(1, state.settings.target);
+  let turnAngle = null;
+  const html = seated
+    .map((player, i) => {
+      const k = (i - mine + n) % n;
+      const angle = 90 + (k * 360) / n;
+      const rad = (angle * Math.PI) / 180;
+      const me = player.id === clientId;
+      let line = "";
+      let tone = "";
+      const classes = ["mf-seat"];
+      if (me) classes.push("is-me");
+      if (player.status === "out") {
+        classes.push("is-out");
+        line = "✕";
+      } else if (state.phase === "place") {
+        line = player.placed ? s("ready") : s("choosing");
+        tone = player.placed ? "safe" : "pending";
+      } else if (state.phase === "bid") {
+        if (player.passed) {
+          line = s("passed");
+          classes.push("is-passed");
+        } else if (state.bid && state.bid.playerId === player.id) {
+          line = s("lead", { n: state.bid.amount });
+          tone = "strong";
+          classes.push("is-lead");
+        } else line = s("waits");
+      } else if ((state.phase === "reveal" || state.phase === "result") && state.reveal) {
+        const hidden = player.stack.filter((card) => !card.revealed).length;
+        line = player.id === state.reveal.revealerId && state.reveal.ownFirstDone ? s("firstDone") : s("hidden", { n: hidden });
+        if (player.id === state.reveal.revealerId) classes.push("is-revealer");
+      } else {
+        line = s("cardsN", { n: player.stack.length });
+      }
+      const turn = player.turn && state.phase !== "result";
+      if (turn) {
+        classes.push("is-turn");
+        turnAngle = angle;
+      }
+      const isTarget = mode === "reveal" && state.reveal && state.reveal.targets.includes(player.id);
+      const canTap = isTarget && state.reveal.revealerId === clientId;
+      if (isTarget) classes.push("is-target");
+      const style = `--x:${Math.cos(rad).toFixed(4)};--y:${Math.sin(rad).toFixed(4)};--k:${k}`;
+      const pct = Math.max(0, Math.min(100, Math.round((player.points / target) * 100)));
+      const inner = `
+          <span class="mf-halo" aria-hidden="true"></span>
+          ${canTap ? `<span class="mf-reticle" aria-hidden="true"><i></i></span>` : ""}
+          ${stackHtml(state, player)}
+          <span class="mf-plate"><b class="mf-nick">${esc(me ? s("you") : player.nick)}</b><i class="mf-score" title="${esc(s("pts", { n: player.points }))}">${player.points}</i>${player.starter ? '<i class="mf-dot" title="start"></i>' : ""}</span>
+          <span class="mf-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>
+          <small class="mf-status ${tone}">${esc(line)}</small>`;
+      if (canTap) {
+        return `<button type="button" class="${classes.join(" ")}" style="${style}" data-seat="${esc(player.id)}" data-act="mf" data-type="reveal" data-id="${esc(player.id)}">${inner}<span class="mf-tap">${esc(s("tap"))}</span></button>`;
+      }
+      return `<div class="${classes.join(" ")}" style="${style}" data-seat="${esc(player.id)}">${inner}</div>`;
+    })
+    .join("");
+  // Snop światła obraca się od poprzedniego gracza do tego, który ma teraz ruch.
+  let beam = "";
+  if (turnAngle != null) {
+    const ang = turnAngle + 90;
+    let from = ui.beam == null ? ang - 60 : ui.beam;
+    while (from - ang > 180) from -= 360;
+    while (ang - from > 180) from += 360;
+    beam = `<i class="mf-beam${from !== ang ? " is-move" : ""}" style="--ang:${ang.toFixed(1)}deg;--from:${from.toFixed(1)}deg"></i>`;
+    ui.beam = ang;
+  }
+  return { seats: html, beam, count: n };
+}
+
+// Pierścień z segmentów wokół środka stołu: stawka albo postęp odkrywania.
+function ringSvg(total, filled, tone) {
+  if (!total) return "";
+  const R = 46;
+  const C = 2 * Math.PI * R;
+  const gap = total > 1 ? Math.min(5, (C / total) * 0.3) : 0;
+  const seg = C / total - gap;
+  const on = [];
+  for (let i = 0; i < Math.min(filled, total); i += 1) on.push(`${seg.toFixed(2)} ${gap.toFixed(2)}`);
+  return `<svg class="mf-ring ${tone}" viewBox="0 0 100 100" aria-hidden="true">
+    <circle class="track" cx="50" cy="50" r="${R}" stroke-dasharray="${seg.toFixed(2)} ${gap.toFixed(2)}"/>
+    ${on.length ? `<circle class="fill" cx="50" cy="50" r="${R}" stroke-dasharray="${on.join(" ")} 0 ${C.toFixed(2)}"/>` : ""}
+  </svg>`;
+}
+
+function riskTone(value, max) {
+  const ratio = max ? value / max : 0;
+  return ratio > 0.7 ? "hot" : ratio > 0.4 ? "gold" : "lime";
+}
+
+function coreHtml({ kicker, tone = "gold", big, label, ring = "", pop = false }) {
+  return `<div class="mf-core ${tone}${fr.phase ? " is-enter" : ""}">
+    ${ring}
+    <div class="mf-core-in">
+      ${kicker ? `<p class="mf-core-kicker">${esc(kicker)}</p>` : ""}
+      <b class="mf-core-big${pop ? " is-pop" : ""}">${esc(big)}</b>
+      ${label ? `<span class="mf-core-label">${esc(label)}</span>` : ""}
+    </div>
+  </div>`;
+}
+
+function arenaHtml(state, clientId, mode, core) {
+  const { seats, beam, count } = seatsHtml(state, clientId, mode);
+  return `<div class="mf-arena n${count}${mode === "reveal" ? " is-reveal" : ""}${fr.round ? " is-enter" : ""}">
+    <div class="mf-disc" aria-hidden="true"><i class="mf-disc-felt"></i><i class="mf-disc-rings"></i><i class="mf-sweep"></i>${beam}</div>
+    ${core}
+    ${seats}
   </div>`;
 }
 
@@ -622,25 +860,28 @@ function handHtml(state, pickable) {
     for (let i = 0; i < hand[kind]; i += 1) cards.push(kind);
   });
   let usedChosen = false;
-  return `<div class="mf-hand">
+  const mid = (cards.length - 1) / 2;
+  return `<div class="mf-hand${pickable ? " is-pick" : " is-idle"}">
     ${cards
-      .map((kind) => {
+      .map((kind, i) => {
         const on = pickable && !usedChosen && kind === chosen;
         if (on) usedChosen = true;
+        // Wachlarz: karty rozchylone i lekko opuszczone na brzegach.
+        const style = `--r:${((i - mid) * 7).toFixed(1)}deg;--d:${(Math.abs(i - mid) ** 2 * 3.2).toFixed(1)}px;--k:${i}`;
         return pickable
-          ? `<button type="button" class="mf-hc${on ? " is-on" : ""}" data-act="mf-pick" data-card="${kind}" aria-label="${esc(s(`card_${kind}`))}">${mfCardSvg(kind)}</button>`
-          : `<span class="mf-hc">${mfCardSvg(kind)}</span>`;
+          ? `<button type="button" class="mf-hc is-${kind.toLowerCase()}${on ? " is-on" : ""}" style="${style}" data-act="mf-pick" data-card="${kind}" aria-pressed="${on}" aria-label="${esc(s(`card_${kind}`))}">${mfCardSvg(kind)}</button>`
+          : `<span class="mf-hc is-${kind.toLowerCase()}" style="${style}">${mfCardSvg(kind)}</span>`;
       })
       .join("")}
   </div>`;
 }
 
 function headHtml(state, title) {
-  return `<div class="mf-head">
-    <div><p class="kicker">${esc(`${s("round", { n: state.round })} · ${s("title")}`)}</p>
-    <h1 class="page-title">${esc(title)}</h1></div>
-    <span class="hint">${esc(s("target", { n: state.settings.target }))}</span>
-  </div>`;
+  return `<header class="mf-hud">
+    <span class="mf-hud-round"><small>${esc(wordOf("round", state.round))}</small><b>${state.round}</b></span>
+    <div class="mf-hud-title"><p class="kicker">${esc(s("title"))}</p><h1>${esc(title)}</h1></div>
+    <span class="mf-hud-target">${esc(s("target", { n: state.settings.target }))}</span>
+  </header>`;
 }
 
 function hostBar(state) {
@@ -650,25 +891,32 @@ function hostBar(state) {
   return `<div class="mf-hostbar"><button class="btn ghost small" type="button" data-act="skip">${esc(s("skip"))}</button></div>`;
 }
 
-function bigTitle(kicker, title, hint, tone = "gold") {
-  return `<div class="mf-prompt">
-    ${kicker ? `<p class="kicker ${tone}">${esc(kicker)}</p>` : ""}
+function promptHtml(title, hint, tone = "") {
+  return `<div class="mf-prompt ${tone}${fr.phase ? " is-enter" : ""}">
     <h2>${esc(title)}</h2>
     ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
   </div>`;
 }
 
-function stepperHtml(state) {
+// Licytacja: minus, miernik ryzyka, plus. Sama liczba świeci na środku stołu.
+function bidBarHtml(state) {
   const value = bidValue(state);
-  return `<div class="mf-stepper">
+  const max = state.maxBid;
+  const segs = [];
+  for (let i = 1; i <= max; i += 1) segs.push(`<i class="${i <= value ? "on" : ""}${i === value ? " top" : ""}"></i>`);
+  return `<div class="mf-bidbar ${riskTone(value, max)}">
     <button class="mf-step" type="button" data-act="mf-step" data-dir="-1" aria-label="${esc(s("less"))}" ${value <= state.minBid ? "disabled" : ""}>−</button>
-    <div class="mf-step-val"><b>${value}</b><span>${esc(s("ogorki", { n: state.maxBid }))}</span></div>
-    <button class="mf-step" type="button" data-act="mf-step" data-dir="1" aria-label="${esc(s("more"))}" ${value >= state.maxBid ? "disabled" : ""}>+</button>
+    <div class="mf-risk">
+      <div class="mf-risk-top"><span>${esc(s("risk"))}</span><b>${value} / ${max}</b></div>
+      <div class="mf-risk-segs">${segs.join("")}</div>
+      <small>${esc(s("ogorki", { n: max }))}</small>
+    </div>
+    <button class="mf-step" type="button" data-act="mf-step" data-dir="1" aria-label="${esc(s("more"))}" ${value >= max ? "disabled" : ""}>+</button>
   </div>`;
 }
 
-function dock(inner) {
-  return `<div class="mf-dock">${inner}</div>`;
+function dock(inner, size) {
+  return { html: `<div class="mf-dock${fr.phase ? " is-enter" : ""}">${inner}</div>`, size };
 }
 
 function twoButtons(left, right) {
@@ -683,98 +931,149 @@ function tableHtml(state, clientId) {
   const me = state.players.find((player) => player.id === clientId);
   const playing = state.you.playing;
   const myTurn = state.turnId === clientId;
-  const parts = [];
-  let body = "";
-  let bottom = "";
+  const live = state.players.filter((p) => p.status === "playing");
+  let head = "";
+  let core = "";
+  let prompt = "";
+  let bottom = null;
+  let mode = "";
+  let over = "";
 
   if (state.phase === "place") {
-    parts.push(headHtml(state, s("firstCard")), seatsHtml(state, clientId));
+    head = headHtml(state, s("firstCard"));
+    const done = live.filter((p) => p.placed).length;
+    core = coreHtml({
+      kicker: s("placeKicker"),
+      big: `${done}/${live.length}`,
+      label: s("placed"),
+      ring: ringSvg(live.length, done, "gold"),
+      pop: fr.drops.size > 0,
+    });
     if (playing && me && !me.placed) {
-      body = bigTitle(s("placeKicker"), s("placeTitle"), s("placeHint"));
+      prompt = promptHtml(s("placeTitle"), s("placeHint"));
       const card = defaultCard(state);
-      bottom = dock(`
-        <div class="mf-dock-row"><span>${esc(s("yourHand", { n: me.cards }))}</span><span>${esc(s("pickCard"))}</span></div>
+      bottom = dock(
+        `<div class="mf-dock-row"><span>${esc(s("yourHand", { n: me.cards }))}</span><span>${esc(s("pickCard"))}</span></div>
         ${handHtml(state, true)}
-        <button class="btn solid" type="button" data-act="mf" data-type="place">${esc(s("placeBtn", { card: s(`card_${card}`) }))}</button>`);
+        <button class="btn solid mf-go" type="button" data-act="mf" data-type="place">${esc(s("placeBtn", { card: s(`card_${card}`) }))}</button>`,
+        "l"
+      );
     } else {
-      const waiting = state.players.filter((p) => p.status === "playing" && !p.placed).map((p) => p.nick);
-      body = bigTitle(s("placed"), s("waitingFor", { names: waiting.join(", ") }), "");
-      if (playing) bottom = dock(`<div class="mf-dock-row"><span>${esc(s("yourHand", { n: me.cards }))}</span></div>${handHtml(state, false)}`);
+      const waiting = live.filter((p) => !p.placed).map((p) => p.nick);
+      prompt = promptHtml(s("waitingFor", { names: waiting.join(", ") }), "", "is-wait");
+      if (playing) bottom = dock(`<div class="mf-dock-row"><span>${esc(s("yourHand", { n: me.cards }))}</span></div>${handHtml(state, false)}`, "s");
     }
   } else if (state.phase === "build" || state.phase === "bid") {
-    parts.push(headHtml(state, state.phase === "build" ? s("addBtn") : s("bidBtn")), seatsHtml(state, clientId));
+    head = headHtml(state, state.phase === "build" ? s("addBtn") : s("bidBtn"));
     const turnNick = nickOf(state, state.turnId);
-    if (myTurn && (state.phase === "bid" || ui.bidOpen)) {
-      body =
-        state.phase === "bid"
-          ? bigTitle(s("bidKicker", { nick: nickOf(state, state.bid.playerId), n: state.bid.amount }), s("bidTitle"), s("bidHint"))
-          : bigTitle(s("yourMove"), s("openTitle"), s("openHint"));
-      body += stepperHtml(state);
+    const bidding = myTurn && (state.phase === "bid" || ui.bidOpen);
+    if (bidding) {
       const value = bidValue(state);
-      bottom = dock(
+      core = coreHtml({
+        kicker: state.phase === "bid" ? s("raiseTo", { n: "" }).trim() : s("bidBtn"),
+        tone: riskTone(value, state.maxBid),
+        big: String(value),
+        label: wordOf("ogorkiN", value),
+        ring: ringSvg(state.maxBid, value, riskTone(value, state.maxBid)),
+        pop: ui.bump || fr.phase,
+      });
+      prompt =
         state.phase === "bid"
-          ? twoButtons(
-              btn('data-act="mf" data-type="pass"', s("pass"), s("passSub"), "ghost"),
-              btn('data-act="mf" data-type="bid"', s("raiseTo", { n: value }), s("ogorkiN", { n: value }), "solid")
-            )
-          : twoButtons(
-              btn('data-act="mf-bid-close"', s("back"), "", "ghost"),
-              btn('data-act="mf" data-type="bid"', s("bidOpen", { n: value }), s("ogorkiN", { n: value }), "solid")
-            )
+          ? promptHtml(s("bidTitle"), s("bidKicker", { nick: nickOf(state, state.bid.playerId), n: state.bid.amount }) + ". " + s("bidHint"))
+          : promptHtml(s("openTitle"), s("openHint"));
+      bottom = dock(
+        bidBarHtml(state) +
+          (state.phase === "bid"
+            ? twoButtons(
+                btn('data-act="mf" data-type="pass"', s("pass"), s("passSub"), "ghost"),
+                btn('data-act="mf" data-type="bid"', s("raiseTo", { n: value }), s("ogorkiN", { n: value }), "solid")
+              )
+            : twoButtons(
+                btn('data-act="mf-bid-close"', s("back"), "", "ghost"),
+                btn('data-act="mf" data-type="bid"', s("bidOpen", { n: value }), s("ogorkiN", { n: value }), "solid")
+              )),
+        "m"
       );
-    } else if (myTurn) {
-      body = bigTitle(s("yourMove"), s("buildTitle"), "");
-      body += `<div class="mf-tiles">
-        <div class="mf-tile"><span>${esc(s("onTable"))}</span><b>${esc(s("cardsN", { n: state.cardsOnTable }))}</b></div>
-        <div class="mf-tile"><span>${esc(s("maxBid"))}</span><b class="gold">${esc(s("ogorkiN", { n: state.maxBid }))}</b></div>
-      </div>`;
-      const hasCards = state.myHand && state.myHand.O + state.myHand.K > 0;
-      const card = defaultCard(state);
-      bottom = dock(`
-        ${hasCards ? `<div class="mf-dock-row"><span>${esc(s("yourHand", { n: state.myHand.O + state.myHand.K }))}</span><span>${esc(s("pickCard"))}</span></div>${handHtml(state, true)}` : `<p class="hint mf-center">${esc(s("noCards"))}</p>`}
-        ${twoButtons(
-          btn('data-act="mf" data-type="add"', s("addBtn"), hasCards ? s("addSub", { card: s(`card_${card}`) }) : "", "ghost", hasCards ? "" : "disabled"),
-          btn('data-act="mf-bid-open"', s("bidBtn"), s("bidFrom", { n: state.minBid }), "solid")
-        )}`);
-    } else {
-      if (state.phase === "bid" && me && me.passed) body = bigTitle(s("passed"), s("youPassed"), "", "");
-      else if (state.phase === "bid")
-        body = bigTitle(s("bidKicker", { nick: nickOf(state, state.bid.playerId), n: state.bid.amount }), s("raiseWait", { nick: turnNick }), "");
-      else body = bigTitle(s("decides", { nick: turnNick }), s("decidesHint"), "", "");
+    } else if (state.phase === "bid") {
+      core = coreHtml({
+        kicker: nickOf(state, state.bid.playerId),
+        tone: riskTone(state.bid.amount, state.maxBid),
+        big: String(state.bid.amount),
+        label: wordOf("ogorkiN", state.bid.amount),
+        ring: ringSvg(state.maxBid, state.bid.amount, riskTone(state.bid.amount, state.maxBid)),
+        pop: fr.bid || fr.phase,
+      });
+      prompt = me && me.passed ? promptHtml(s("youPassed"), "", "is-wait") : promptHtml(s("raiseWait", { nick: turnNick }), "", "is-wait");
       if (playing && state.myHand)
-        bottom = dock(`<div class="mf-dock-row"><span>${esc(s("yourHand", { n: state.myHand.O + state.myHand.K }))}</span></div>${handHtml(state, false)}`);
+        bottom = dock(`<div class="mf-dock-row"><span>${esc(s("yourHand", { n: state.myHand.O + state.myHand.K }))}</span></div>${handHtml(state, false)}`, "s");
+    } else {
+      core = coreHtml({
+        kicker: myTurn ? s("yourMove") : s("decides", { nick: turnNick }),
+        tone: myTurn ? "gold" : "calm",
+        big: String(state.cardsOnTable),
+        label: `${wordOf("cardsN", state.cardsOnTable)} · ${s("onTable").toLowerCase()}`,
+        pop: fr.drops.size > 0,
+      });
+      if (myTurn) {
+        prompt = promptHtml(s("buildTitle"), `${s("maxBid")}: ${s("ogorkiN", { n: state.maxBid })}`);
+        const hasCards = state.myHand && state.myHand.O + state.myHand.K > 0;
+        const card = defaultCard(state);
+        bottom = dock(
+          `${hasCards ? `<div class="mf-dock-row"><span>${esc(s("yourHand", { n: state.myHand.O + state.myHand.K }))}</span><span>${esc(s("pickCard"))}</span></div>${handHtml(state, true)}` : `<p class="hint mf-center">${esc(s("noCards"))}</p>`}
+          ${twoButtons(
+            btn('data-act="mf" data-type="add"', s("addBtn"), hasCards ? s("addSub", { card: s(`card_${card}`) }) : "", "ghost", hasCards ? "" : "disabled"),
+            btn('data-act="mf-bid-open"', s("bidBtn"), s("bidFrom", { n: state.minBid }), "solid")
+          )}`,
+          hasCards ? "l" : "m"
+        );
+      } else {
+        prompt = promptHtml(s("decidesHint"), "", "is-wait");
+        if (playing && state.myHand)
+          bottom = dock(`<div class="mf-dock-row"><span>${esc(s("yourHand", { n: state.myHand.O + state.myHand.K }))}</span></div>${handHtml(state, false)}`, "s");
+      }
     }
   } else if (state.phase === "reveal" || state.phase === "result") {
+    mode = "reveal";
     const info = state.reveal || { found: 0, need: 0 };
     const revealer = state.reveal ? state.reveal.revealerId : state.result && state.result.revealerId;
     const mine = revealer === clientId;
-    parts.push(
-      headHtml(state, mine ? s("revealYou") : s("revealOther", { nick: nickOf(state, revealer) })),
-      progressHtml(state, info, mine, revealer),
-      seatsHtml(state, clientId, "reveal")
-    );
+    head = headHtml(state, mine ? s("revealYou") : s("revealOther", { nick: nickOf(state, revealer) }));
+    core = coreHtml({
+      kicker: mine ? s("revealYou") : nickOf(state, revealer),
+      tone: "lime",
+      big: `${info.found}/${info.need}`,
+      label: wordOf("ogorkiN", info.need),
+      ring: ringSvg(info.need, info.found, "lime"),
+      pop: fr.opens.size > 0,
+    });
+    const reward = mine ? s("ifDone", { n: info.need }) : s("ifDoneOther", { n: info.need, nick: nickOf(state, revealer) });
     if (state.phase === "reveal") {
-      bottom = dock(`<p class="kicker gold mf-center">${esc(mine ? (state.reveal.ownFirstDone ? s("tapAny") : s("tapOwn")) : s("revealOther", { nick: nickOf(state, revealer) }))}</p>`);
+      prompt = mine
+        ? promptHtml(state.reveal.ownFirstDone ? s("tapAny") : s("tapOwn"), reward, "is-go")
+        : promptHtml(s("progress", { a: info.found, b: info.need }), reward, "is-wait");
     } else {
-      return parts.join("") + resultHtml(state, clientId);
+      over = resultHtml(state, clientId);
     }
   } else {
-    parts.push(headHtml(state, s("title")), seatsHtml(state, clientId));
+    head = headHtml(state, s("title"));
+    core = coreHtml({ kicker: "", big: String(state.cardsOnTable), label: s("onTable") });
   }
 
-  if (me && me.status === "out") body = bigTitle("", s("out"), "", "");
-  if (me && me.status === "waiting") body = bigTitle("", s("waitingNext"), "", "");
-  return `<section class="mf mf-table${bottom ? " has-dock" : ""}">${parts.join("")}${body}${hostBar(state)}${bottom}</section>`;
-}
-
-function progressHtml(state, info, mine, revealer) {
-  const pips = [];
-  for (let i = 0; i < info.need; i += 1) pips.push(`<i class="${i < info.found ? "on" : ""}"></i>`);
-  return `<div class="mf-progress">
-    <div><b>${esc(s("progress", { a: info.found, b: info.need }))}</b>
-    <span class="safe">${esc(mine ? s("ifDone", { n: info.need }) : s("ifDoneOther", { n: info.need, nick: nickOf(state, revealer) }))}</span></div>
-    <div class="mf-pips">${pips.join("")}</div>
-  </div>`;
+  if (me && me.status === "out") prompt = promptHtml(s("out"), "", "is-wait");
+  if (me && me.status === "waiting") prompt = promptHtml(s("waitingNext"), "", "is-wait");
+  const classes = ["mf", "mf-table", `phase-${state.phase}`];
+  if (bottom) classes.push("has-dock", `dock-${bottom.size}`);
+  if (myTurn && state.phase !== "result") classes.push("is-myturn");
+  return `<section class="${classes.join(" ")}">
+    ${bgHtml()}
+    ${myTurn && state.phase !== "result" ? `<i class="mf-edge" aria-hidden="true"></i>` : ""}
+    ${head}
+    ${arenaHtml(state, clientId, mode, core)}
+    ${prompt}
+    ${hostBar(state)}
+    ${bottom ? bottom.html : ""}
+    ${over}
+  </section>`;
 }
 
 function resultHtml(state, clientId) {
@@ -782,12 +1081,16 @@ function resultHtml(state, clientId) {
   const mine = result.revealerId === clientId;
   const who = nickOf(state, result.revealerId);
   const canGo = mine || state.you.isHost;
+  const fresh = fr.result ? " is-fresh" : "";
   if (result.type === "success") {
-    return `<div class="mf-overlay is-success" role="status">
-      <div class="mf-ov-card">${mfCardSvg("O")}</div>
-      <h2>${esc(s("success", { nick: mine ? s("you") : who, n: result.points }))}</h2>
-      <p class="hint">${esc(s("successHint"))}</p>
-      ${canGo ? `<button class="btn solid" type="button" data-act="mf" data-type="continue">${esc(s("next"))}</button>` : ""}
+    return `<div class="mf-overlay is-success${fresh}" role="status">
+      <i class="mf-rays" aria-hidden="true"></i>
+      <div class="mf-ov-in">
+        <p class="kicker safe">${esc(s("successHint"))}</p>
+        <div class="mf-ov-card">${mfCardSvg("O")}</div>
+        <h2 class="mf-slam"><small>${esc(mine ? s("you") : who)}</small><b>+${result.points}</b><i>${esc(wordOf("pts", result.points))}</i></h2>
+        ${canGo ? `<button class="btn solid mf-go" type="button" data-act="mf" data-type="continue">${esc(s("next"))}</button>` : ""}
+      </div>
     </div>`;
   }
   const kicker = result.self ? s("hitSelf") : s("hitKicker", { owner: nickOf(state, result.ownerId) });
@@ -805,13 +1108,17 @@ function resultHtml(state, clientId) {
   } else {
     lost = `<p class="hint">${esc(s("lostOther", { nick: who }))}</p>`;
   }
-  return `<div class="mf-overlay is-hit" role="alert">
-    <p class="kicker danger">${esc(kicker)}</p>
-    <div class="mf-ov-card hit">${mfCardSvg("K")}</div>
-    <h2>${esc(mine ? s("hitYou") : s("hitOther", { nick: who }))}</h2>
-    <span class="mf-chip">${esc(s("hitChip", { n: s("glasses", { n: drinkNumber(result.drinks) }) }))}</span>
-    ${lost}
-    ${canGo ? `<button class="btn mf-danger" type="button" data-act="mf" data-type="continue">${esc(mine ? s("drunk") : s("next"))}</button>` : ""}
+  const shout = mine ? s("hitYou") : s("hitOther", { nick: who });
+  return `<div class="mf-overlay is-hit${fresh}" role="alert">
+    <i class="mf-rays" aria-hidden="true"></i>
+    <div class="mf-ov-in">
+      <p class="kicker danger">${esc(kicker)}</p>
+      <div class="mf-ov-card hit"><span class="mf-stamp" aria-hidden="true">${esc(s("boom"))}</span>${mfCardSvg("K")}</div>
+      <h2 class="mf-glitch" data-text="${esc(shout)}">${esc(shout)}</h2>
+      <span class="mf-chip">${esc(s("hitChip", { n: s("glasses", { n: drinkNumber(result.drinks) }) }))}</span>
+      ${lost}
+      ${canGo ? `<button class="btn mf-danger" type="button" data-act="mf" data-type="continue">${esc(mine ? s("drunk") : s("next"))}</button>` : ""}
+    </div>
   </div>`;
 }
 
@@ -897,7 +1204,7 @@ function chartHtml(state) {
 function awardsHtml(state, awards) {
   const tile = (label, award, value) =>
     award
-      ? `<div class="mf-tile"><span>${esc(label)}</span><b>${esc(nickOf(state, award.playerId))}</b><small>${esc(value)}</small></div>`
+      ? `<div class="mf-tile mf-award"><span>${esc(label)}</span><b>${esc(nickOf(state, award.playerId))}</b><small>${esc(value)}</small></div>`
       : "";
   return `<div class="mf-awards">
     ${tile(s("aBest"), awards.bestBid, awards.bestBid && s("aBestV", { n: awards.bestBid.amount }))}
@@ -928,10 +1235,14 @@ function summaryHtml(state, clientId) {
     .map((p) => `${p.nick} ${p.wins}`)
     .join(" · ");
   const ready = state.ready || { count: 0, total: 0, mine: false };
-  return `<section class="mf mf-summary">
-    <div class="mf-sum-head">
+  const title = sum.reason === "lastStanding" ? s("winLast", { nick: winner }) : s("winTitle", { nick: winner });
+  return `<section class="mf mf-summary${fr.phase ? " is-enter" : ""}">
+    ${bgHtml()}
+    <div class="mf-champ">
+      <i class="mf-rays" aria-hidden="true"></i>
+      <svg class="mf-crown" viewBox="0 0 64 48" aria-hidden="true"><path d="M6 40L2 12l16 12L32 4l14 20 16-12-4 28z" /><rect x="6" y="40" width="52" height="6" rx="2"/><circle cx="32" cy="4" r="3.5"/><circle cx="2.5" cy="12" r="2.5"/><circle cx="61.5" cy="12" r="2.5"/></svg>
       <p class="kicker gold">${esc(s("gameKicker", { g: sum.gameNumber, r: s("rounds", { n: sum.rounds }) }))}</p>
-      <h1>${esc(sum.reason === "lastStanding" ? s("winLast", { nick: winner }) : s("winTitle", { nick: winner }))}</h1>
+      <h1>${esc(title)}</h1>
       ${sum.winnerId ? `<span class="mf-chip">${esc(s("othersDrink", { n: s("glasses", { n: drinkNumber(sum.loseDrinks) }) }))}</span>` : ""}
     </div>
     ${chartHtml(state)}
