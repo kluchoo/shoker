@@ -72,6 +72,8 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     private var qrPreferFallback = false
     private var roomRequest: Job? = null
     private var lastQrUrl: String? = null
+    // Ile świeżych odpytań z rzędu nie widziało naszego pokoju na serwerze.
+    private var roomMissingPolls = 0
     private val gameSocket = GameSocket(
         context = app,
         onState = { game ->
@@ -107,13 +109,27 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Zakłada pokój wybranej gry, gdy serwer już działa, a pokoju jeszcze nie ma (albo zniknął). */
+    /**
+     * Zakłada pokój wybranej gry, gdy serwer już działa, a pokoju jeszcze nie ma (albo zniknął).
+     * `status` musi pochodzić ze świeżego odpytania serwera. Stara lista pokoi
+     * nie zna dopiero co założonego pokoju i kazałaby zakładać go w kółko.
+     */
     private fun ensureRoom(status: ServerStatus) {
-        if (HostRuntime.state != HostRuntime.State.Running || !status.reachable) return
+        if (HostRuntime.state != HostRuntime.State.Running || !status.reachable || !status.running) return
+        if (roomRequest?.isActive == true) return
         val current = HostRuntime.roomId
         val known = status.roomIds
-        if (current != null && (known == null || current in known)) return
-        if (roomRequest?.isActive == true) return
+        if (current != null) {
+            if (known == null || current in known) {
+                roomMissingPolls = 0
+                return
+            }
+            // Odpytanie mogło ruszyć tuż przed założeniem pokoju, więc jedno
+            // „nie ma” to za mało, żeby zmieniać kod pokoju.
+            roomMissingPolls += 1
+            if (roomMissingPolls < ROOM_MISSING_LIMIT) return
+        }
+        roomMissingPolls = 0
         val port = status.port.takeIf { it > 0 } ?: _ui.value.port
         val game = _ui.value.activeGameId
         roomRequest = viewModelScope.launch {
@@ -236,6 +252,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         rebuildLinks()
+        roomMissingPolls = 0
         ensureRoom(HostRuntime.lastStatus)
     }
 
@@ -380,10 +397,12 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun syncFromRuntime() {
+    private suspend fun syncFromRuntime() {
         val runtimeState = HostRuntime.state
         val polled = if (runtimeState == HostRuntime.State.Running || runtimeState == HostRuntime.State.Starting) {
-            StatusPoller.fetch()
+            // Sieć poza głównym wątkiem: na nim Android odrzuca każde połączenie
+            // (NetworkOnMainThreadException), więc status nigdy by się nie odświeżał.
+            withContext(Dispatchers.IO) { StatusPoller.fetch() }
         } else {
             null
         }
@@ -421,7 +440,8 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             HostRuntime.errorMessage = "Serwer nie wystartował w ciągu 15 sekund"
         }
 
-        if (polled != null) ensureRoom(status)
+        // Tylko świeża odpowiedź serwera może uznać, że pokoju nie ma.
+        if (polled != null && polled.reachable) ensureRoom(polled)
 
         val effectiveState = HostRuntime.state
         val bootError = if (
@@ -501,6 +521,10 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
                 mdnsNote = mdns.message,
             )
         }
+    }
+
+    private companion object {
+        const val ROOM_MISSING_LIMIT = 3
     }
 
     override fun onCleared() {
