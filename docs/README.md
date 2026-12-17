@@ -2,7 +2,7 @@
 
 Shoker to gra imprezowa: „poker shotów” w sieci lokalnej. Karty leżą fizycznie na stole, a aplikacja w przeglądarce prowadzi kolejkę, stawki w kieliszkach, głosowanie na zwycięzcę i ruletkę picia. Stół hostuje komputer (`npm start`) albo telefon z Androidem (APK z wbudowanym Node.js). Gracze dołączają zawsze przez przeglądarkę.
 
-Wersja opisana tutaj: **1.3.1** (`package.json`, `android/app/build.gradle.kts`).
+Wersja opisana tutaj: **1.4.0** (`package.json`, `android/app/build.gradle.kts`).
 
 ## Spis treści
 
