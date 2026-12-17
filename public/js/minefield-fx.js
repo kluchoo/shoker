@@ -1,6 +1,7 @@
 // Pole minowe: warstwa efektów. Cząsteczki na canvasie, wstrząsy, banery, napisy w locie i dźwięki.
 // Nie zna zasad gry: minefield.js mówi tylko, co się stało i gdzie.
 import { isAudioOn } from "./audio.js";
+import { inApp } from "./app-bridge.js";
 
 const hasDom = typeof document !== "undefined";
 const reduced = () => hasDom && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -14,6 +15,39 @@ let last = 0;
 let dpr = 1;
 let W = 0;
 let H = 0;
+
+// Jakość efektów: 1 = pełna, mniej = mniej cząsteczek. Telefon hostujący grę (aplikacja) i słabsze
+// urządzenia startują w trybie oszczędnym, a gdy klatki zaczynają gubić się w trakcie, schodzimy niżej.
+let quality = 1;
+let slow = 0;
+function setQuality(q) {
+  quality = Math.max(0.3, Math.min(1, q));
+  if (!hasDom) return;
+  document.documentElement.classList.toggle("mf-lite", quality < 0.75);
+  if (canvas) resize();
+  try {
+    sessionStorage.setItem("mf-quality", String(quality));
+  } catch (_err) {
+    /* brak pamięci sesji nie przeszkadza */
+  }
+}
+(function initQuality() {
+  if (!hasDom) return;
+  let q = 1;
+  let saved = NaN;
+  try {
+    saved = Number(sessionStorage.getItem("mf-quality"));
+  } catch (_err) {
+    saved = NaN;
+  }
+  const cores = navigator.hardwareConcurrency || 8;
+  const mem = navigator.deviceMemory || 8;
+  if (saved > 0) q = saved;
+  else if (inApp) q = 0.5;
+  else if (cores <= 4 || mem <= 3) q = 0.6;
+  setQuality(q);
+})();
+const n = (count) => Math.max(1, Math.round(count * quality));
 
 function ensure() {
   if (!hasDom) return false;
@@ -32,7 +66,8 @@ function ensure() {
 
 function resize() {
   if (!canvas) return;
-  dpr = Math.min(2, window.devicePixelRatio || 1);
+  // Cząsteczki są małe i szybkie: połowa gęstości ekranu wystarcza, a płótno jest 4x lżejsze.
+  dpr = quality < 0.75 ? 1 : Math.min(1.5, window.devicePixelRatio || 1);
   W = window.innerWidth;
   H = window.innerHeight;
   canvas.width = Math.round(W * dpr);
@@ -48,7 +83,8 @@ function pick(list) {
 }
 
 function add(p) {
-  if (parts.length > 900) parts.splice(0, parts.length - 900);
+  const cap = Math.round(420 * quality);
+  if (parts.length > cap) parts.splice(0, parts.length - cap);
   parts.push({ life: 0, rot: 0, vr: 0, drag: 0.985, grav: 0, ...p });
   if (!raf) {
     last = performance.now();
@@ -57,8 +93,17 @@ function add(p) {
 }
 
 function tick(now) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const raw = (now - last) / 1000;
+  const dt = Math.min(0.05, raw);
   last = now;
+  // Kilkanaście wolnych klatek z rzędu = urządzenie nie nadąża, zmniejszamy efekty na resztę sesji.
+  if (raw > 0.034 && raw < 0.5) slow += 1;
+  else if (slow > 0) slow -= 0.25;
+  if (slow > 14 && quality > 0.3) {
+    slow = 0;
+    setQuality(quality * 0.65);
+    parts.splice(0, Math.floor(parts.length / 2));
+  }
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   const keep = [];
@@ -83,7 +128,7 @@ function tick(now) {
     keep.push(p);
     const fade = p.hold ? Math.min(1, (1 - k) / (1 - p.hold)) : 1 - k;
     g.globalAlpha = Math.max(0, Math.min(1, fade)) * (p.alpha || 1);
-    g.globalCompositeOperation = p.glow ? "lighter" : "source-over";
+    g.globalCompositeOperation = p.glow && quality >= 0.75 ? "lighter" : "source-over";
     if (p.shape === "ring") {
       const ease = 1 - Math.pow(1 - k, 3);
       g.lineWidth = p.size * (1 - k) + 0.5;
@@ -152,7 +197,7 @@ const PARTY = ["#ffd23f", "#b8f24a", "#38e1ff", "#ff5d8f", "#f3f1ec", "#b48cf0"]
 export function dust(x, y) {
   if (reduced() || !ensure()) return;
   add({ shape: "ring", x, y, r0: 6, r1: 38, size: 3, color: "rgba(255,210,63,.8)", max: 0.4 });
-  radial(x, y + 14, 8, 30, 110, () => ({ shape: "dot", size: rand(1.5, 3), color: "rgba(255,255,255,.55)", max: rand(0.3, 0.55), drag: 0.9 }));
+  radial(x, y + 14, n(8), 30, 110, () => ({ shape: "dot", size: rand(1.5, 3), color: "rgba(255,255,255,.55)", max: rand(0.3, 0.55), drag: 0.9 }));
 }
 
 // Odkryty Ogórek: zielona fala i iskry.
@@ -160,8 +205,8 @@ export function pickleBurst(x, y, power = 1) {
   if (reduced() || !ensure()) return;
   add({ shape: "ring", x, y, r0: 10, r1: 90 * power, size: 6, color: "#b8f24a", max: 0.55, glow: true });
   add({ shape: "ring", x, y, r0: 4, r1: 54 * power, size: 3, color: "#e6ffb0", max: 0.4, delay: 0.06, glow: true });
-  radial(x, y, Math.round(26 * power), 120, 420, () => ({ shape: "spark", size: rand(1.5, 3), color: pick(GREENS), max: rand(0.35, 0.7), drag: 0.93, grav: 300, glow: true }));
-  radial(x, y, 10, 40, 160, () => ({ shape: "dot", size: rand(2, 4.5), color: pick(GREENS), max: rand(0.5, 0.9), drag: 0.95, grav: -40, glow: true }));
+  radial(x, y, n(26 * power), 120, 420, () => ({ shape: "spark", size: rand(1.5, 3), color: pick(GREENS), max: rand(0.35, 0.7), drag: 0.93, grav: 300, glow: true }));
+  radial(x, y, n(10), 40, 160, () => ({ shape: "dot", size: rand(2, 4.5), color: pick(GREENS), max: rand(0.5, 0.9), drag: 0.95, grav: -40, glow: true }));
 }
 
 // Trafiony Kieliszek: wybuch z odłamkami i dymem.
@@ -172,15 +217,16 @@ export function explosion(x, y) {
   add({ shape: "ring", x, y, r0: 10, r1: 260, size: 14, color: "#ff8a2a", max: 0.6, glow: true });
   add({ shape: "ring", x, y, r0: 6, r1: 170, size: 7, color: "#fff3c4", max: 0.45, delay: 0.05, glow: true });
   add({ shape: "ring", x, y, r0: 20, r1: Math.max(W, H) * 0.8, size: 4, color: "rgba(255,77,77,.7)", max: 0.9, delay: 0.08 });
-  radial(x, y, 70, 200, 900, () => ({ shape: "spark", size: rand(1.5, 3.5), color: pick(FIRE), max: rand(0.4, 1), drag: 0.94, grav: 520, glow: true }));
-  radial(x, y, 22, 160, 620, () => ({ shape: "shard", size: rand(7, 16), color: pick(["#fbf8f2", "#e2553f", "#f28b7e", "#ffd2c9"]), max: rand(0.8, 1.5), drag: 0.975, grav: 900, vr: rand(-12, 12), hold: 0.7 }));
-  radial(x, y, 16, 20, 150, () => ({ shape: "dot", size: rand(10, 22), color: "rgba(40,22,20,.55)", max: rand(0.7, 1.3), drag: 0.93, grav: -60, grow: 1.6 }));
+  radial(x, y, n(60), 200, 900, () => ({ shape: "spark", size: rand(1.5, 3.5), color: pick(FIRE), max: rand(0.4, 1), drag: 0.94, grav: 520, glow: true }));
+  radial(x, y, n(20), 160, 620, () => ({ shape: "shard", size: rand(7, 16), color: pick(["#fbf8f2", "#e2553f", "#f28b7e", "#ffd2c9"]), max: rand(0.8, 1.5), drag: 0.975, grav: 900, vr: rand(-12, 12), hold: 0.7 }));
+  radial(x, y, n(12), 20, 150, () => ({ shape: "dot", size: rand(10, 22), color: "rgba(40,22,20,.55)", max: rand(0.7, 1.3), drag: 0.93, grav: -60, grow: 1.6 }));
 }
 
 // Konfetti z góry ekranu.
-export function confetti(amount = 110) {
+export function confetti(amount = 90) {
   if (reduced() || !ensure()) return;
-  for (let i = 0; i < amount; i += 1) {
+  const total = n(amount);
+  for (let i = 0; i < total; i += 1) {
     add({
       shape: "rect",
       x: rand(0, W),
@@ -200,7 +246,8 @@ export function confetti(amount = 110) {
   }
   // Dwa wystrzały z dolnych rogów.
   [0, 1].forEach((side) => {
-    for (let i = 0; i < 34; i += 1) {
+    const burst = n(26);
+    for (let i = 0; i < burst; i += 1) {
       const a = side ? rand(-2.2, -1.75) : rand(-1.4, -0.95);
       const v = rand(500, 1150);
       add({ shape: "rect", x: side ? W + 6 : -6, y: H * 0.86, vx: Math.cos(a) * v, vy: Math.sin(a) * v, grav: 900, drag: 0.975, size: rand(6, 12), color: pick(PARTY), max: rand(1.6, 2.6), vr: rand(-9, 9), seed: rand(0, 6), hold: 0.8 });
@@ -211,14 +258,16 @@ export function confetti(amount = 110) {
 // Fajerwerki na koniec gry.
 export function fireworks(shots = 7) {
   if (reduced() || !ensure()) return;
+  const rays = n(40);
+  shots = Math.max(3, n(shots));
   for (let s = 0; s < shots; s += 1) {
     const x = rand(W * 0.15, W * 0.85);
     const y = rand(H * 0.1, H * 0.42);
     const color = pick(PARTY);
     const delay = s * 0.42 + rand(0, 0.15);
     add({ shape: "ring", x, y, r0: 4, r1: 70, size: 4, color, max: 0.5, delay, glow: true });
-    for (let i = 0; i < 46; i += 1) {
-      const a = (i / 46) * Math.PI * 2 + rand(-0.05, 0.05);
+    for (let i = 0; i < rays; i += 1) {
+      const a = (i / rays) * Math.PI * 2 + rand(-0.05, 0.05);
       const v = rand(160, 380);
       add({ shape: "spark", x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, size: rand(1.5, 3), color: i % 5 ? color : "#ffffff", max: rand(0.8, 1.4), delay, drag: 0.955, grav: 140, glow: true });
     }
