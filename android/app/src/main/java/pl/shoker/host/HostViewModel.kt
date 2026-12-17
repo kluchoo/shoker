@@ -259,6 +259,11 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             }
             "chambers" -> current.copy(chambers = (current.chambers + delta.toInt()).coerceIn(2, 12))
             "soplica" -> current.copy(soplica = (current.soplica + delta.toInt()).coerceIn(0, 100))
+            // delta > 0 → karty wirtualne, delta < 0 → fizyczne. Serwer pozwala zmienić tryb tylko w lobby.
+            "cardMode" -> {
+                if (!_ui.value.game.host.cardMode) return
+                current.copy(cardMode = if (delta > 0) "virtual" else "physical")
+            }
             else -> return
         }
         if (next == current) return

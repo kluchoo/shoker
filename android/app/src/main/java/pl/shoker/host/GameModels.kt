@@ -2,9 +2,12 @@ package pl.shoker.host
 
 data class GameSettings(
     val entry: Double = 1.0,
+    val finalEntry: Double = 1.0,
     val allIn: Double = 3.0,
     val chambers: Int = 5,
     val soplica: Int = 5,
+    // "physical" (karty przy stole) albo "virtual" (serwer rozdaje i ocenia układy).
+    val cardMode: String = "physical",
 )
 
 data class GamePlayer(
@@ -28,6 +31,7 @@ data class HostCapabilities(
     val skip: Boolean = false,
     val settings: Boolean = false,
     val reorder: Boolean = false,
+    val cardMode: Boolean = false,
 )
 
 data class AlivePlayer(

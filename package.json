@@ -5,6 +5,7 @@
   "description": "Poker shotów w sieci lokalnej",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test",
     "start:android-entry": "node android-entry.js",
     "demo:tour": "node scripts/demo-tour.js",
     "android:prepare": "node scripts/prepare-android-assets.js",

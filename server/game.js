@@ -1,5 +1,7 @@
 "use strict";
 
+const poker = require("./poker");
+
 const MAX_PLAYERS = 8;
 const REVEAL = [
   "Czas odkryć — pierwsze 3",
@@ -8,6 +10,13 @@ const REVEAL = [
 ];
 const STREET_NAME = ["Przed flopem", "Flop na stole", "Turn", "River · pełny board"];
 const VOTE_NEED = 0.6;
+const CARD_MODES = ["physical", "virtual"];
+const SHOWDOWN_MS = 4000;
+
+// Ile kart wspólnych leży odkrytych na danej ulicy (0 przed flopem, 3, 4, 5).
+function boardCount(street) {
+  return [0, 3, 4, 5][Math.max(0, Math.min(3, Number(street) || 0))];
+}
 
 function labelDrinks(amount) {
   const rounded = Math.round(Number(amount) * 2) / 2;
@@ -71,23 +80,30 @@ const ERRORS = {
   handStillGoing: "Rozdanie jeszcze trwa",
   nobodyToSkip: "Nie ma kogo pominąć",
   notEnoughPlayers: "Za mało graczy.",
+  cardModeInvalid: "Nieznany tryb kart",
+  cardModeLocked: "Tryb kart zmienisz w lobby",
 };
 
 function fail(code, params) {
   return { ok: false, code, message: ERRORS[code] || code, params: params || null };
 }
 
-function createGame(random = Math.random, onChange = () => {}) {
+function createGame(random = Math.random, onChange = () => {}, options = {}) {
+  // Karty tasujemy kryptograficznie (crypto.randomInt); testy mogą wstrzyknąć własne randomInt(n).
+  const cardRandomInt = options.randomInt || undefined;
+  const showdownMs = options.showdownMs != null ? options.showdownMs : SHOWDOWN_MS;
   let seq = 1;
   let timer = null;
   let token = 0;
   let revealTimer = null;
+  let showdownTimer = null;
+  let noticeSeq = 0;
   const players = [];
   const table = {
     hostId: null,
     urls: [],
     phase: "lobby",
-    settings: { entry: 1, finalEntry: 1, allIn: 3, chambers: 5, soplica: 5 },
+    settings: { entry: 1, finalEntry: 1, allIn: 3, chambers: 5, soplica: 5, cardMode: "physical" },
     street: 0,
     dealerId: null,
     turnId: null,
@@ -98,13 +114,24 @@ function createGame(random = Math.random, onChange = () => {}) {
     promptKey: null,
     promptParams: null,
     winnerId: null,
+    winnerIds: [],
     votes: {},
     summary: null,
     log: [],
     roulette: null,
     rouletteQueue: [],
     afterRoulette: null,
+    // Tryb wirtualnych kart (ustalany na starcie rozdania, żeby nie zmienił się w trakcie).
+    handMode: "physical",
+    holes: {}, // playerId → 2 karty; nigdy nie wysyłane innym graczom przed showdownem
+    board: [], // 5 kart wspólnych; klient dostaje tylko odsłonięte
+    showdownHands: null,
+    notice: null,
   };
+
+  function virtualHand() {
+    return table.handMode === "virtual";
+  }
 
   function streetEntryAmount() {
     // Street 3 = all five cards out → osobne „następne wejście”.
@@ -155,6 +182,35 @@ function createGame(random = Math.random, onChange = () => {}) {
     revealTimer = null;
   }
 
+  function stopShowdownTimer() {
+    if (showdownTimer) clearTimeout(showdownTimer);
+    showdownTimer = null;
+  }
+
+  function setNotice(key, params, text) {
+    noticeSeq += 1;
+    table.notice = { id: noticeSeq, key, params: params || null, text };
+  }
+
+  function dealCards() {
+    const deck = poker.shuffle(poker.newDeck(), cardRandomInt);
+    table.holes = {};
+    const seated = players.filter((player) => player.inHand);
+    // Jak przy prawdziwym stole: po jednej karcie, dwa okrążenia.
+    for (let round = 0; round < 2; round += 1) {
+      seated.forEach((player) => {
+        (table.holes[player.id] = table.holes[player.id] || []).push(deck.pop());
+      });
+    }
+    table.board = deck.splice(-5, 5);
+  }
+
+  function clearCards() {
+    table.holes = {};
+    table.board = [];
+    table.showdownHands = null;
+  }
+
   function armRevealAuto(ms) {
     stopRevealTimer();
     const streetAt = table.street;
@@ -174,7 +230,7 @@ function createGame(random = Math.random, onChange = () => {}) {
     return list;
   }
 
-  function makeStakeRoll(player) {
+  function makeStakeRoll(player, trigger = "showdown") {
     const chambers = table.settings.chambers;
     const allIn = player.status === "allin";
     const loaded = allIn ? chambers : Math.min(player.riskStreet || 0, chambers);
@@ -202,6 +258,7 @@ function createGame(random = Math.random, onChange = () => {}) {
       outcome,
       soplicaPercent: allIn ? table.settings.soplica : 0,
       holdMs: allIn ? 7200 : loaded === 0 ? 4600 : 6200,
+      trigger,
     };
   }
 
@@ -278,9 +335,50 @@ function createGame(random = Math.random, onChange = () => {}) {
     table.turnId = null;
     table.votes = {};
     table.phase = "showdown";
+    if (virtualHand()) {
+      openVirtualShowdown(left);
+      return;
+    }
     table.prompt = "Pokażcie układy — kto ma najmocniejszy?";
     table.promptKey = "prompt.showdown";
     table.promptParams = null;
+  }
+
+  // Serwer sam ocenia układy; po SHOWDOWN_MS (czas na pokazanie kart) kończy rozdanie.
+  function openVirtualShowdown(left) {
+    const rows = poker.showdown(
+      left.map((player) => ({ id: player.id, cards: table.holes[player.id] || [] })),
+      table.board
+    );
+    table.showdownHands = rows.map((row) => {
+      const player = players.find((item) => item.id === row.id);
+      return {
+        playerId: row.id,
+        nick: player ? player.nick : "?",
+        cards: row.cards.slice(),
+        best: row.hand.best.slice(),
+        hand: { key: `hand.${row.hand.key}`, name: row.hand.name, params: row.hand.params },
+        winner: row.winner,
+      };
+    });
+    const winners = table.showdownHands.filter((row) => row.winner);
+    const nicks = winners.map((row) => row.nick).join(" i ");
+    const hand = winners[0] ? winners[0].hand : null;
+    table.prompt = hand ? `${nicks}: ${hand.name}` : "Koniec rozdania";
+    table.promptKey = "prompt.virtualShowdown";
+    table.promptParams = hand
+      ? { nicks, hand: hand.name, handKey: hand.key, handParams: hand.params, split: winners.length > 1 }
+      : null;
+    pushLog(`Showdown: ${table.prompt}`);
+    stopShowdownTimer();
+    const handAt = table.handNumber;
+    const winnerIds = winners.map((row) => row.playerId);
+    showdownTimer = setTimeout(() => {
+      showdownTimer = null;
+      if (table.phase !== "showdown" || table.handNumber !== handAt) return;
+      endHand(players.filter((player) => winnerIds.includes(player.id) && player.inHand));
+      emit();
+    }, showdownMs);
   }
 
   function endStreet() {
@@ -296,13 +394,14 @@ function createGame(random = Math.random, onChange = () => {}) {
     openReveal();
   }
 
-  function buildSummary(winner) {
+  function buildSummary(winners) {
+    const winnerIds = winners.map((player) => player.id);
     const rows = players.map((player) => ({
       id: player.id,
       nick: player.nick,
       drank: player.handDrank || 0,
       owed: player.owed || 0,
-      winner: !!(winner && player.id === winner.id),
+      winner: winnerIds.includes(player.id),
       folded: player.status === "folded",
       allin: player.status === "allin",
       inHand: !!player.inHand,
@@ -310,8 +409,10 @@ function createGame(random = Math.random, onChange = () => {}) {
     const totalDrank = rows.reduce((sum, row) => sum + (row.drank || 0), 0);
     return {
       handNumber: table.handNumber,
-      winnerId: winner ? winner.id : null,
-      winnerNick: winner ? winner.nick : null,
+      winnerId: winnerIds[0] || null,
+      winnerNick: winners.length ? winners.map((player) => player.nick).join(" i ") : null,
+      winnerIds,
+      split: winners.length > 1,
       totalDrank,
       players: rows,
     };
@@ -325,9 +426,13 @@ function createGame(random = Math.random, onChange = () => {}) {
     players.forEach((player) => {
       player.ready = false;
     });
-    const winner = players.find((p) => p.id === table.winnerId) || null;
-    table.summary = buildSummary(winner);
-    if (table.summary.winnerNick) {
+    const winners = players.filter((p) => table.winnerIds.includes(p.id));
+    table.summary = buildSummary(winners);
+    if (table.summary.split) {
+      table.prompt = `${table.summary.winnerNick} dzielą rozdanie`;
+      table.promptKey = "prompt.splitPot";
+      table.promptParams = { nicks: table.summary.winnerNick };
+    } else if (table.summary.winnerNick) {
       table.prompt = `${table.summary.winnerNick} bierze to rozdanie`;
       table.promptKey = "prompt.winnerTakes";
       table.promptParams = { nick: table.summary.winnerNick };
@@ -338,12 +443,22 @@ function createGame(random = Math.random, onChange = () => {}) {
     }
   }
 
-  function endHand(winner) {
+  // winners: gracz, lista graczy (remis) albo null.
+  function endHand(winnersIn) {
+    stopShowdownTimer();
+    const winners = Array.isArray(winnersIn) ? winnersIn : winnersIn ? [winnersIn] : [];
+    const winner = winners[0] || null;
     table.turnId = null;
     table.allInActive = false;
     table.votes = {};
     table.winnerId = winner ? winner.id : null;
-    if (winner) {
+    table.winnerIds = winners.map((player) => player.id);
+    if (winners.length > 1) {
+      const nicks = winners.map((player) => player.nick).join(" i ");
+      table.prompt = `${nicks} dzielą rozdanie`;
+      table.promptKey = "prompt.splitPot";
+      table.promptParams = { nicks };
+    } else if (winner) {
       table.prompt = `${winner.nick} W`;
       table.promptKey = "prompt.winnerShort";
       table.promptParams = { nick: winner.nick };
@@ -352,15 +467,16 @@ function createGame(random = Math.random, onChange = () => {}) {
       table.promptKey = "prompt.handEnd";
       table.promptParams = null;
     }
-    if (winner) pushLog(`${winner.nick} wygrywa rozdanie`);
+    if (winners.length > 1) pushLog(`${table.promptParams.nicks} dzielą rozdanie`);
+    else if (winner) pushLog(`${winner.nick} wygrywa rozdanie`);
     const losers = players.filter(
-      (player) => player.inHand && (!winner || player.id !== winner.id) && (player.stake || 0) > 0
+      (player) => player.inHand && !table.winnerIds.includes(player.id) && (player.stake || 0) > 0
     );
-    const spins = losers.map((player) => makeStakeRoll(player));
+    const spins = losers.map((player) => makeStakeRoll(player, "showdown"));
     players.forEach((player) => {
       if (player.inHand) player.stake = 0;
     });
-    table.summary = buildSummary(winner);
+    table.summary = buildSummary(winners);
     table.afterRoulette = "handEnd";
     table.rouletteQueue = spins;
     if (!playQueueHead()) {
@@ -424,6 +540,7 @@ function createGame(random = Math.random, onChange = () => {}) {
 
   function startHand() {
     stopRevealTimer();
+    stopShowdownTimer();
     table.handNumber += 1;
     const order = players.map((player) => player.id);
     const index = order.indexOf(table.dealerId);
@@ -432,6 +549,7 @@ function createGame(random = Math.random, onChange = () => {}) {
     table.allInActive = false;
     table.handAllIn = false;
     table.winnerId = null;
+    table.winnerIds = [];
     table.votes = {};
     table.summary = null;
     table.prompt = null;
@@ -440,6 +558,9 @@ function createGame(random = Math.random, onChange = () => {}) {
     table.roulette = null;
     table.rouletteQueue = [];
     table.afterRoulette = null;
+    table.notice = null;
+    table.handMode = table.settings.cardMode;
+    clearCards();
     players.forEach((player) => {
       player.inHand = true;
       player.status = "active";
@@ -450,13 +571,22 @@ function createGame(random = Math.random, onChange = () => {}) {
       player.ready = false;
     });
     table.phase = "betting";
+    if (virtualHand()) {
+      dealCards();
+      pushLog(`Rozdanie ${table.handNumber}. Karty rozdane.`);
+    } else {
+      pushLog(`Rozdanie ${table.handNumber}. Rozdajcie karty.`);
+    }
     table.turnId = firstToAct();
-    pushLog(`Rozdanie ${table.handNumber}. Rozdajcie karty.`);
   }
 
   function backToLobby(message) {
     stopTimer();
     stopRevealTimer();
+    stopShowdownTimer();
+    clearCards();
+    table.notice = null;
+    table.winnerIds = [];
     table.phase = "lobby";
     table.prompt = message || null;
     table.promptKey = message ? "prompt.notEnoughPlayers" : null;
@@ -580,7 +710,11 @@ function createGame(random = Math.random, onChange = () => {}) {
     }
     if (!Number.isInteger(chambers) || chambers < 5 || chambers > 12) return fail("chambersRange");
     if (!Number.isInteger(soplica) || soplica < 0 || soplica > 100) return fail("soplicaRange");
-    table.settings = { entry, finalEntry, allIn, chambers, soplica };
+    // Brak pola = bez zmiany (np. starsza aplikacja Android nie wysyła cardMode).
+    const cardMode = input.cardMode == null ? table.settings.cardMode : input.cardMode;
+    if (!CARD_MODES.includes(cardMode)) return fail("cardModeInvalid");
+    if (cardMode !== table.settings.cardMode && table.phase !== "lobby") return fail("cardModeLocked");
+    table.settings = { entry, finalEntry, allIn, chambers, soplica, cardMode };
     emit();
     return { ok: true };
   }
@@ -638,6 +772,7 @@ function createGame(random = Math.random, onChange = () => {}) {
     if (table.phase !== "betting") return fail("wrongMoment");
     const player = players.find((item) => item.id === clientId);
     if (!player || table.turnId !== clientId || player.status !== "active") return fail("notYourTurn");
+    table.notice = null;
     if (type === "enter") {
       if (table.allInActive) {
         // All-in na stole = ustaw stawkę na pakiet all-in (nie doliczaj).
@@ -675,6 +810,17 @@ function createGame(random = Math.random, onChange = () => {}) {
       player.acted = true;
       table.turnId = player.id;
       pushLog(`${player.nick} pasuje`);
+      // Ruletka pasującego kręci się od razu, a nie na końcu rozdania.
+      const spin = (player.stake || 0) > 0 ? makeStakeRoll(player, "fold") : null;
+      player.stake = 0;
+      if (spin && spin.loaded > 0) {
+        table.rouletteQueue = [spin];
+        table.afterRoulette = "continue";
+        playQueueHead();
+        emit();
+        return { ok: true };
+      }
+      setNotice("notice.foldSafe", { nick: player.nick }, `${player.nick} pasuje bez ryzyka i nic nie pije`);
       continueAfterAction();
       emit();
       return { ok: true };
@@ -720,7 +866,7 @@ function createGame(random = Math.random, onChange = () => {}) {
   }
 
   function castVote(clientId, playerId) {
-    if (table.phase !== "showdown") return fail("notNow");
+    if (table.phase !== "showdown" || virtualHand()) return fail("notNow");
     const voter = players.find((item) => item.id === clientId);
     if (!voter) return fail("seatFirst");
     const left = alive();
@@ -795,6 +941,14 @@ function createGame(random = Math.random, onChange = () => {}) {
     const voteTotal = Object.keys(table.votes).length;
     const myVote = table.votes[clientId] || null;
     const readyCount = players.filter((player) => player.ready).length;
+    const virtual = virtualHand();
+    const shown = virtual ? table.board.slice(0, boardCount(table.street)) : [];
+    const revealing =
+      virtual && table.phase === "reveal"
+        ? table.board.slice(boardCount(table.street), boardCount(table.street + 1))
+        : [];
+    const myCards = virtual ? (table.holes[clientId] || []).slice() : [];
+    const myEval = myCards.length ? poker.evaluate([...myCards, ...shown]) : null;
     return {
       urls: table.urls,
       phase: table.phase,
@@ -809,6 +963,15 @@ function createGame(random = Math.random, onChange = () => {}) {
       promptKey: table.promptKey,
       promptParams: table.promptParams,
       winnerId: table.winnerId,
+      winnerIds: table.winnerIds.slice(),
+      cardMode: table.settings.cardMode,
+      handMode: table.handMode,
+      myCards,
+      board: shown,
+      revealing,
+      myHand: myEval ? { key: `hand.${myEval.key}`, name: myEval.name, params: myEval.params } : null,
+      showdownHands: virtual ? table.showdownHands : null,
+      notice: table.notice,
       summary: table.summary,
       log: table.log.slice(),
       roulette: table.roulette,
@@ -826,7 +989,7 @@ function createGame(random = Math.random, onChange = () => {}) {
         nextNum: table.phase === "reveal" ? Math.min(table.street + 1, settings.chambers) : null,
       },
       vote:
-        table.phase === "showdown"
+        table.phase === "showdown" && !virtual
           ? {
               need: voteNeed,
               needPct: Math.round(VOTE_NEED * 100),
@@ -855,7 +1018,7 @@ function createGame(random = Math.random, onChange = () => {}) {
         handDrank: player.handDrank || 0,
         dealer: player.id === table.dealerId,
         turn: table.phase === "betting" && player.id === table.turnId,
-        winner: table.winnerId === player.id && (table.phase === "handEnd" || table.phase === "roulette"),
+        winner: table.winnerIds.includes(player.id) && (table.phase === "handEnd" || table.phase === "roulette"),
         owed: player.owed || 0,
         stake: player.stake || 0,
         votedFor: table.phase === "showdown" ? table.votes[player.id] || null : null,
@@ -883,6 +1046,7 @@ function createGame(random = Math.random, onChange = () => {}) {
         next: table.phase === "handEnd",
         skip: table.phase === "betting" && !!table.turnId,
         settings: table.phase === "lobby" || table.phase === "handEnd",
+        cardMode: table.phase === "lobby",
         reorder: table.phase !== "roulette",
       },
       you: {
@@ -904,6 +1068,7 @@ function createGame(random = Math.random, onChange = () => {}) {
   function dispose() {
     stopTimer();
     stopRevealTimer();
+    stopShowdownTimer();
     table.roulette = null;
     table.rouletteQueue = [];
     table.afterRoulette = null;
@@ -932,4 +1097,4 @@ function createGame(random = Math.random, onChange = () => {}) {
 }
 
 
-module.exports = { createGame, labelDrinks, MAX_PLAYERS, REVEAL, STREET_NAME, VOTE_NEED };
+module.exports = { createGame, labelDrinks, MAX_PLAYERS, REVEAL, STREET_NAME, VOTE_NEED, CARD_MODES };

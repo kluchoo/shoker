@@ -78,9 +78,11 @@ class GameSocket(
             "settings",
             JSONObject()
                 .put("entry", settings.entry)
+                .put("finalEntry", settings.finalEntry)
                 .put("allIn", settings.allIn)
                 .put("chambers", settings.chambers)
-                .put("soplica", settings.soplica),
+                .put("soplica", settings.soplica)
+                .put("cardMode", settings.cardMode),
         )
     }
 
@@ -120,9 +122,11 @@ class GameSocket(
             prompt = json.optString("prompt").takeIf { it.isNotBlank() && !json.isNull("prompt") },
             settings = GameSettings(
                 entry = settingsJson.optDouble("entry", 1.0),
+                finalEntry = settingsJson.optDouble("finalEntry", settingsJson.optDouble("entry", 1.0)),
                 allIn = settingsJson.optDouble("allIn", 3.0),
                 chambers = settingsJson.optInt("chambers", 5),
                 soplica = settingsJson.optInt("soplica", 5),
+                cardMode = settingsJson.optString("cardMode", "physical"),
             ),
             players = players,
             alive = alive,
@@ -134,6 +138,7 @@ class GameSocket(
                 skip = hostJson.optBoolean("skip"),
                 settings = hostJson.optBoolean("settings"),
                 reorder = hostJson.optBoolean("reorder"),
+                cardMode = hostJson.optBoolean("cardMode"),
             ),
             isHost = you.optBoolean("isHost"),
             log = log,

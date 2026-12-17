@@ -64,6 +64,31 @@ fun AdminPanel(
         }
 
         VerticalSpace(12)
+        SectionLabel("Karty")
+        val modeEnabled = game.host.cardMode && serverRunning
+        val virtual = game.settings.cardMode == "virtual"
+        Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            val left = Modifier.weight(1f).padding(end = 6.dp)
+            val right = Modifier.weight(1f).padding(start = 6.dp)
+            if (virtual) {
+                GhostButton(text = "Fizyczne", onClick = { onBump("cardMode", -1.0) }, modifier = left, enabled = modeEnabled)
+                BrassButton(text = "Wirtualne", onClick = {}, modifier = right, enabled = modeEnabled)
+            } else {
+                BrassButton(text = "Fizyczne", onClick = {}, modifier = left, enabled = modeEnabled)
+                GhostButton(text = "Wirtualne", onClick = { onBump("cardMode", 1.0) }, modifier = right, enabled = modeEnabled)
+            }
+        }
+        Text(
+            if (virtual) "Aplikacja rozdaje karty na telefony i sama ocenia układy."
+            else "Gracie własną talią, aplikacja pilnuje kolejki i stawek.",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        if (!modeEnabled && serverRunning) {
+            Text("Tryb kart zmienisz w lobby.", style = MaterialTheme.typography.bodyMedium)
+        }
+
+        VerticalSpace(12)
         SectionLabel("Stawki")
         val settingsEnabled = game.host.settings && serverRunning
         val entry = game.settings.entry
@@ -158,6 +183,8 @@ private fun HostActions(
             Text("Trwa kolejka graczy.", style = MaterialTheme.typography.bodyMedium)
         game.phase == "roulette" ->
             Text("Ruletka na stole…", style = MaterialTheme.typography.bodyMedium)
+        game.phase == "showdown" && game.settings.cardMode == "virtual" ->
+            Text("Odkrywamy karty, serwer sprawdza układy…", style = MaterialTheme.typography.bodyMedium)
     }
 }
 
