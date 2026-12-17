@@ -8,11 +8,6 @@ import { cardFaceHtml, icon } from "./ui.js";
 
 const CODE = /^[A-HJ-NP-Z2-9]{4}$/;
 const GAME_MARK = { poker: "♠", minefield: "!" };
-const SOON = [
-  { mark: "⚃", key: "games.dice" },
-  { mark: "?", key: "games.whoDrinks" },
-  { mark: "+", key: "games.more" },
-];
 
 export function roomCodeFromUrl(loc = window.location) {
   const fromPath = /^\/r\/([^/?#]+)/i.exec(loc.pathname);
@@ -133,15 +128,6 @@ export function roomsHtml(data, { creating = false } = {}) {
           </span>
         </span>
       </button>
-      <div class="soon-grid">
-        ${SOON.map(
-          (game) => `
-          <div class="soon" aria-disabled="true">
-            <span class="soon-mark" aria-hidden="true">${esc(game.mark)}</span>
-            <span><b>${esc(t(game.key))}</b><small>${esc(t("games.soon"))}</small></span>
-          </div>`
-        ).join("")}
-      </div>
       <p class="legal">${icon("info").replace("<svg", '<svg width="14" height="14" style="fill:none;stroke:currentColor;stroke-width:2"')}${esc(
         t("games.legal")
       )}</p>

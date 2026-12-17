@@ -59,8 +59,7 @@ fun HomeScreen(
     onHotspot: () -> Unit,
 ) {
     val running = state.serverState == HostRuntime.State.Running
-    val featured = GameCatalog.games.first { it.available }
-    val soon = GameCatalog.games.filter { !it.available }
+    val games = GameCatalog.available
 
     ScreenBackground {
         Column(
@@ -101,17 +100,21 @@ fun HomeScreen(
             )
 
             Spacer(Modifier.height(22.dp))
-            FeaturedGameCard(
-                game = featured,
-                running = running,
-                players = state.playerCount,
-                onPlay = { if (running) onResumeTable() else onPlay(featured) },
-                modifier = Modifier.enter(2),
-            )
+            games.forEachIndexed { index, game ->
+                val live = running && state.activeGameId == game.id
+                if (index > 0) Spacer(Modifier.height(12.dp))
+                FeaturedGameCard(
+                    game = game,
+                    running = live,
+                    players = state.playerCount,
+                    onPlay = { if (live) onResumeTable() else onPlay(game) },
+                    modifier = Modifier.enter(2 + index),
+                )
+            }
 
             if (state.hotspotHintVisible && !running) {
                 Spacer(Modifier.height(12.dp))
-                HotspotHint(onHotspot = onHotspot, modifier = Modifier.enter(3))
+                HotspotHint(onHotspot = onHotspot, modifier = Modifier.enter(2 + games.size))
             }
 
             if (state.error != null) {
@@ -131,29 +134,10 @@ fun HomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(26.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().enter(4),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("WKRÓTCE", style = MaterialTheme.typography.labelMedium, color = ShokerColors.muted)
-                Text("1 gra dostępna", style = MaterialTheme.typography.bodyMedium, color = ShokerColors.muted)
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().enter(5),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                soon.forEach { game ->
-                    SoonTile(game = game, modifier = Modifier.weight(1f))
-                }
-            }
-
             Spacer(Modifier.height(20.dp))
             TextButton(
                 onClick = onInstructions,
-                modifier = Modifier.align(Alignment.CenterHorizontally).enter(6),
+                modifier = Modifier.align(Alignment.CenterHorizontally).enter(3 + games.size),
             ) {
                 Text("Jak to działa", color = ShokerColors.accent, style = MaterialTheme.typography.titleMedium)
             }
@@ -162,7 +146,7 @@ fun HomeScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = ShokerColors.muted,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).enter(6),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp).enter(3 + games.size),
             )
         }
     }
@@ -183,7 +167,11 @@ private fun FeaturedGameCard(
             .clip(shape)
             .background(
                 Brush.verticalGradient(
-                    listOf(ShokerColors.feltLight, ShokerColors.felt, ShokerColors.feltDeep),
+                    if (game.id == GameCatalog.minefield.id) {
+                        listOf(Color(0xFF5A2B36), Color(0xFF3D1A24), Color(0xFF261018))
+                    } else {
+                        listOf(ShokerColors.feltLight, ShokerColors.felt, ShokerColors.feltDeep)
+                    },
                 ),
             )
             .border(1.dp, Color.White.copy(alpha = 0.07f), shape)
@@ -194,8 +182,13 @@ private fun FeaturedGameCard(
                 .align(Alignment.TopEnd)
                 .padding(top = 18.dp, end = 18.dp),
         ) {
-            MiniCard(rank = "K", suit = "♥", red = true, modifier = Modifier.offset(x = (-30).dp, y = 6.dp).rotate(-10f))
-            MiniCard(rank = "A", suit = "♠", red = false, modifier = Modifier.rotate(8f))
+            if (game.id == GameCatalog.minefield.id) {
+                MiniCard(rank = "", suit = "🥒", red = false, modifier = Modifier.offset(x = (-30).dp, y = 6.dp).rotate(-10f))
+                MiniCard(rank = "", suit = "🥃", red = true, modifier = Modifier.rotate(8f))
+            } else {
+                MiniCard(rank = "K", suit = "♥", red = true, modifier = Modifier.offset(x = (-30).dp, y = 6.dp).rotate(-10f))
+                MiniCard(rank = "A", suit = "♠", red = false, modifier = Modifier.rotate(8f))
+            }
         }
         Column(modifier = Modifier.padding(20.dp)) {
             Chip(
@@ -273,42 +266,6 @@ private fun Chip(text: String, live: Boolean) {
         )
         Spacer(Modifier.width(6.dp))
         Text(text, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp), color = ShokerColors.text)
-    }
-}
-
-@Composable
-private fun SoonTile(game: GameEntry, modifier: Modifier = Modifier) {
-    val shape = RoundedCornerShape(18.dp)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(ShokerColors.surface)
-            .border(1.dp, ShokerColors.line, shape)
-            .padding(12.dp)
-            .graphicsLayer { alpha = 0.8f },
-    ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(ShokerColors.surface2),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(game.glyph, color = ShokerColors.muted, fontSize = 17.sp, fontFamily = SpaceGrotesk)
-        }
-        Text(
-            game.title,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
-            color = ShokerColors.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 10.dp),
-        )
-        Text(
-            "Wkrótce",
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
-            color = ShokerColors.muted,
-        )
     }
 }
 

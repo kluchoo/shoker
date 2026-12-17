@@ -41,31 +41,9 @@ object GameCatalog {
     val games: List<GameEntry> = listOf(
         poker,
         minefield,
-        GameEntry(
-            id = "dice",
-            title = "Kości",
-            tagline = "Szybkie rundy przy stole.",
-            players = "2–8 graczy",
-            available = false,
-            glyph = "⚃",
-        ),
-        GameEntry(
-            id = "who-drinks",
-            title = "Kto pije?",
-            tagline = "Głosowanie na telefonach.",
-            players = "3–12 graczy",
-            available = false,
-            glyph = "?",
-        ),
-        GameEntry(
-            id = "more",
-            title = "Kolejna gra",
-            tagline = "Już w drodze.",
-            players = "",
-            available = false,
-            glyph = "+",
-        ),
     )
 
     fun find(id: String?): GameEntry = games.firstOrNull { it.id == id && it.available } ?: poker
+
+    val available: List<GameEntry> get() = games.filter { it.available }
 }

@@ -173,7 +173,12 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createTable(gameId: String = _ui.value.activeGameId) {
-        _ui.update { it.copy(activeGameId = GameCatalog.find(gameId).id) }
+        val target = GameCatalog.find(gameId).id
+        if (HostRuntime.state == HostRuntime.State.Running) {
+            switchGame(target)
+            return
+        }
+        _ui.update { it.copy(activeGameId = target) }
         refreshNetwork()
         if (_ui.value.hostIp == null) {
             _ui.update {
@@ -207,6 +212,31 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         ShokerHostService.start(getApplication())
+    }
+
+    /**
+     * Serwer już działa: zakłada pokój innej gry bez restartu serwera.
+     * Stary pokój znika sam, gdy opustoszeje.
+     */
+    private fun switchGame(gameId: String) {
+        if (gameId == _ui.value.activeGameId && HostRuntime.roomId != null) {
+            openTableScreen()
+            return
+        }
+        roomRequest?.cancel()
+        HostRuntime.roomId = null
+        _ui.update {
+            it.copy(
+                activeGameId = gameId,
+                roomId = null,
+                panelOpen = false,
+                screen = AppScreen.Table,
+                error = null,
+                message = null,
+            )
+        }
+        rebuildLinks()
+        ensureRoom(HostRuntime.lastStatus)
     }
 
     fun cancelBoot() {

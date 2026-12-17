@@ -173,7 +173,7 @@ export default {
   "games.kicker": "Game menu",
   "games.title": "What are we playing?",
   "games.list": "Games",
-  "games.count": "1 available · more soon",
+  "games.count": "2 games",
   "games.tableLive": "In play · {n} at the table",
   "games.tableOpen": "Table open · {n} seated",
   "games.tableEmpty": "Table waiting for players",

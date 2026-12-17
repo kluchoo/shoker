@@ -173,7 +173,7 @@ export default {
   "games.kicker": "Menu gier",
   "games.title": "W co dziś gramy?",
   "games.list": "Gry",
-  "games.count": "1 dostępna · więcej wkrótce",
+  "games.count": "2 gry",
   "games.tableLive": "Gra trwa · {n} przy stole",
   "games.tableOpen": "Stół otwarty · {n} przy stole",
   "games.tableEmpty": "Stół czeka na graczy",
