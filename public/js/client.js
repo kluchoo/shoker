@@ -2,7 +2,6 @@ import { createAnim } from "./anim.js";
 import { chime, isAudioOn, toggleAudio, unlockAudio } from "./audio.js";
 import { minAllInForEntry } from "./format.js";
 import {
-  flagFor,
   getLocale,
   listLocales,
   onLocaleChange,
@@ -14,6 +13,7 @@ import {
 import { lobbyHtml } from "./lobby.js";
 import { menuHtml, updateMenuPlayers } from "./menu.js";
 import { actionDockHtml, queueHudHtml, rosterSheetHtml, tableHtml } from "./table.js";
+import { loadCards } from "./ui.js";
 
 const root = document.getElementById("root");
 const overlay = document.getElementById("overlay");
@@ -24,6 +24,8 @@ const live = document.getElementById("live");
 const muteBtn = document.getElementById("mute");
 const langBtn = document.getElementById("lang");
 const langMenu = document.getElementById("lang-menu");
+const langList = document.getElementById("lang-list");
+const langTitle = document.getElementById("lang-menu-title");
 const queueHud = document.getElementById("queue-hud");
 const dock = document.getElementById("dock");
 
@@ -55,11 +57,14 @@ const ctx = {
 
 let mounted = "";
 let toastTimer = null;
-let rosterTimer = null;
 let sheetOpen = false;
 let watchFlash = null;
 let watchFlashTimer = null;
 let lastTableDomKey = "";
+let menuStep = "home";
+let shareIndex = 0;
+let handHidden = false;
+let lastNoticeId = null;
 
 const anim = createAnim(ctx);
 
@@ -81,16 +86,18 @@ function syncChrome() {
   muteBtn.setAttribute("aria-label", muteBtn.textContent);
   net.textContent = t("net.offline");
   if (langBtn) {
-    langBtn.textContent = flagFor();
-    langBtn.setAttribute("aria-label", t("lang.choose"));
-    langBtn.title = t("lang.choose");
+    langBtn.setAttribute("aria-label", t("prefs.title"));
+    langBtn.title = t("prefs.title");
   }
+  if (langTitle) langTitle.textContent = t("lang.choose");
+  const sheetMute = document.getElementById("sheet-mute");
+  if (sheetMute) sheetMute.textContent = muteBtn.textContent;
   renderLangMenu();
 }
 
 function renderLangMenu() {
-  if (!langMenu) return;
-  langMenu.innerHTML = listLocales()
+  if (!langList) return;
+  langList.innerHTML = listLocales()
     .map(
       (item) => `
       <button type="button" class="lang-option${item.code === getLocale() ? " is-active" : ""}" data-lang="${item.code}">
@@ -117,6 +124,11 @@ function toggleLangMenu() {
 }
 
 syncChrome();
+loadCards(() => {
+  mounted = "";
+  lastTableDomKey = "";
+  render();
+});
 onLocaleChange(() => {
   syncChrome();
   mounted = "";
@@ -162,6 +174,11 @@ socket.on("state", (next) => {
   const wasTurn = had && had.decision && had.decision.playerId === clientId && had.phase === "betting";
   captureWatchAction(had, next);
   ctx.state = next;
+  if (next.notice && next.notice.id != null && next.notice.id !== lastNoticeId) {
+    const first = lastNoticeId === null && !had;
+    lastNoticeId = next.notice.id;
+    if (!first) showToast(t(next.notice.key, next.notice.params || undefined) || next.notice.text);
+  }
   if (ctx.state.phase !== "betting") clearWatchFlash(false);
   const nowTurn = ctx.state.decision && ctx.state.decision.playerId === clientId && ctx.state.phase === "betting";
   if (had && nowTurn && !wasTurn) {
@@ -183,24 +200,17 @@ root.addEventListener("submit", (event) => {
 root.addEventListener("input", (event) => {
   if (event.target.id !== "soplica") return;
   const readout = document.getElementById("soplica-readout") || sheet.querySelector("#soplica-readout");
-  if (readout) readout.textContent = t("settings.soplica", { n: event.target.value });
+  if (readout) readout.textContent = `${event.target.value}%`;
 });
 root.addEventListener("change", (event) => {
   if (event.target.id !== "soplica") return;
   sendSettings({ soplica: Number(event.target.value) });
 });
-root.addEventListener("pointerdown", onRosterPointerDown);
-root.addEventListener("pointerup", onRosterPointerUp);
-root.addEventListener("pointercancel", onRosterPointerUp);
-root.addEventListener("pointerleave", onRosterPointerUp);
-root.addEventListener("contextmenu", (event) => {
-  if (event.target.closest("[data-roster]")) event.preventDefault();
-});
 sheet.addEventListener("click", onSheetClick);
 sheet.addEventListener("input", (event) => {
   if (event.target.id !== "soplica") return;
   const readout = sheet.querySelector("#soplica-readout");
-  if (readout) readout.textContent = t("settings.soplica", { n: event.target.value });
+  if (readout) readout.textContent = `${event.target.value}%`;
 });
 sheet.addEventListener("change", (event) => {
   if (event.target.id !== "soplica") return;
@@ -234,14 +244,16 @@ function chooseView(current) {
 function render() {
   const state = ctx.state;
   const view = chooseView(state);
-  const viewChanged = view !== mounted;
+  const viewChanged = (view === "menu" ? `menu:${menuStep}` : view) !== mounted;
   document.body.classList.toggle(
     "your-turn",
     !!(state && state.phase === "betting" && state.decision && state.decision.playerId === clientId)
   );
-  if (view !== mounted) {
-    mounted = view;
-    if (view === "menu") root.innerHTML = menuHtml();
+  if (view !== "menu") menuStep = "home";
+  const mountKey = view === "menu" ? `menu:${menuStep}` : view;
+  if (mountKey !== mounted) {
+    mounted = mountKey;
+    if (view === "menu") root.innerHTML = menuHtml(state, menuStep);
     if (view === "wait") root.innerHTML = `<p class="wait">${t("wait.connecting")}</p>`;
   }
   if (view === "menu") updateMenuPlayers(state);
@@ -250,7 +262,7 @@ function render() {
     const field = document.getElementById("seat-nick");
     const typing = field && document.activeElement === field;
     const draft = field ? field.value : "";
-    root.innerHTML = lobbyHtml(state, clientId);
+    root.innerHTML = lobbyHtml(state, clientId, { shareIndex });
     const again = document.getElementById("seat-nick");
     if (again && draft) {
       again.value = draft;
@@ -268,6 +280,7 @@ function render() {
       root.innerHTML = tableHtml(state, clientId, {
         isWatchingOthers,
         watchSubject,
+        handHidden,
       });
     }
   } else if (view !== "lobby") {
@@ -341,6 +354,14 @@ function tableDomKey(current) {
     ready,
     current.summary ? current.summary.totalDrank : "",
     getLocale(),
+    current.settings ? current.settings.cardMode || "" : "",
+    (current.board || []).join(""),
+    (current.revealing || []).join(""),
+    (current.myCards || []).join(""),
+    current.myHand ? current.myHand.key + JSON.stringify(current.myHand.params || {}) : "",
+    (current.showdownHands || []).map((hand) => `${hand.playerId}:${hand.winner ? 1 : 0}`).join(","),
+    current.roulette ? `${current.roulette.id}:${current.roulette.trigger || ""}` : "",
+    handHidden ? 1 : 0,
   ].join("|");
 }
 
@@ -357,7 +378,12 @@ function syncSheet() {
     return;
   }
   sheet.hidden = false;
+  const scroll = sheet.querySelector(".sheet-card")?.scrollTop || 0;
   sheet.innerHTML = rosterSheetHtml(ctx.state, clientId);
+  const card = sheet.querySelector(".sheet-card");
+  if (card) card.scrollTop = scroll;
+  const sheetMute = document.getElementById("sheet-mute");
+  if (sheetMute) sheetMute.textContent = muteBtn.textContent;
 }
 
 function openSheet() {
@@ -385,31 +411,24 @@ function closeSheet() {
   sheet.innerHTML = "";
 }
 
-function clearRosterTimer() {
-  if (rosterTimer) {
-    clearTimeout(rosterTimer);
-    rosterTimer = null;
-  }
-}
-
-function onRosterPointerDown(event) {
-  const btn = event.target.closest("[data-roster]");
-  if (!btn) return;
-  clearRosterTimer();
-  rosterTimer = setTimeout(() => {
-    rosterTimer = null;
-    openSheet();
-  }, 320);
-}
-
-function onRosterPointerUp() {
-  clearRosterTimer();
-}
-
 function onSheetClick(event) {
   const close = event.target.closest("[data-sheet='close']");
   if (close) {
     closeSheet();
+    return;
+  }
+  const pref = event.target.closest("[data-sheet='lang'], [data-sheet='mute']");
+  if (pref) {
+    if (pref.dataset.sheet === "mute") {
+      toggleAudio();
+      unlockAudio();
+      syncChrome();
+    } else {
+      const codes = listLocales().map((item) => item.code);
+      setLocale(codes[(codes.indexOf(getLocale()) + 1) % codes.length]);
+      syncSheet();
+      syncChrome();
+    }
     return;
   }
   const button = event.target.closest("[data-act]");
@@ -507,6 +526,18 @@ function syncLive() {
 }
 
 function onClick(event) {
+  const roster = event.target.closest("[data-roster]");
+  if (roster) {
+    openSheet();
+    return;
+  }
+  const menuLink = event.target.closest("[data-menu]");
+  if (menuLink) {
+    menuStep = menuLink.dataset.menu === "join" ? "join" : "home";
+    render();
+    if (menuStep === "join") document.getElementById("nick")?.focus({ preventScroll: true });
+    return;
+  }
   const button = event.target.closest("[data-act]");
   if (!button || button.disabled) return;
   unlockAudio();
@@ -523,6 +554,44 @@ function onClick(event) {
     socket.emit("reorder", { playerId: button.dataset.id, direction: act === "up" ? -1 : 1 });
   }
   if (act === "minus" || act === "plus") bump(button.dataset.field, act === "plus" ? 1 : -1);
+  if (act === "mode") sendSettings({ cardMode: button.dataset.mode === "virtual" ? "virtual" : "physical" });
+  if (act === "share-next") {
+    shareIndex += 1;
+    if (ctx.state && ctx.state.urls && shareIndex >= ctx.state.urls.length) shareIndex = 0;
+    render();
+  }
+  if (act === "copy") copyText(button.dataset.url || "");
+  if (act === "toggle-hand") {
+    handHidden = !handHidden;
+    if (navigator.vibrate) navigator.vibrate(12);
+    render();
+  }
+}
+
+function copyText(text) {
+  const done = () => showToast(t("lobby.copied"));
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  } else {
+    fallbackCopy(text, done);
+  }
+}
+
+function fallbackCopy(text, done) {
+  const field = document.createElement("textarea");
+  field.value = text;
+  field.setAttribute("readonly", "");
+  field.style.position = "fixed";
+  field.style.opacity = "0";
+  document.body.appendChild(field);
+  field.select();
+  try {
+    document.execCommand("copy");
+    done();
+  } catch (_error) {
+    showToast(text);
+  }
+  field.remove();
 }
 
 function nickValue() {

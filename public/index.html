@@ -3,18 +3,24 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#090a0d" />
+    <meta name="theme-color" content="#0b0c10" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Shoker</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect fill='%23140c09' width='64' height='64' rx='14'/%3E%3Cpath fill='%23e6c98a' d='M24 8h16v10h-16zM20 22h24l-4 34H24z'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect fill='%23f4c56a' width='64' height='64' rx='16'/%3E%3Cpath fill='%230b0c10' d='M24 10h16v9H24zM19 23h26l-4 31H23z'/%3E%3C/svg%3E" />
+    <link rel="preload" href="/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
     <div id="net" hidden>Brak połączenia. Szukam stołu…</div>
     <div id="chrome">
-      <button id="lang" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Język">🇵🇱</button>
-      <div id="lang-menu" class="lang-menu" hidden></div>
-      <button id="mute" type="button">Dźwięk włączony</button>
+      <button id="lang" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Ustawienia">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+      </button>
+      <div id="lang-menu" class="lang-menu" hidden>
+        <p class="lang-menu-title" id="lang-menu-title">Język</p>
+        <div id="lang-list"></div>
+        <button id="mute" type="button" class="lang-option mute-option">Dźwięk włączony</button>
+      </div>
     </div>
     <aside id="queue-hud" hidden></aside>
     <main id="root">

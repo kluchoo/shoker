@@ -1,4 +1,4 @@
-import { glassesHtml } from "./format.js";
+import { esc, glassesHtml } from "./format.js";
 import { playSpinSounds } from "./audio.js";
 import { t } from "./i18n.js";
 
@@ -7,79 +7,36 @@ export function createAnim(ctx) {
     return ctx.reduceMotion ? 0 : duration;
   }
 
-  function stopPour() {
-    if (ctx.pourTl) {
-      ctx.pourTl.kill();
-      ctx.pourTl = null;
-    }
-    ctx.lastPourKey = "";
-  }
 
   function animateWatch() {
     const watch = document.querySelector(".watch");
-    if (!watch) {
-      stopPour();
+    if (!watch || !window.gsap) {
+      if (!watch) ctx.lastPourKey = "";
       return;
     }
-    if (!window.gsap) return;
     const key = watch.dataset.watchKey || "";
-    const mode = watch.dataset.watchMode;
-    if (mode === "done") {
-      stopPour();
-      const verdict = watch.querySelector(".watch-verdict");
-      if (verdict && key !== ctx.lastPourKey) {
-        ctx.lastPourKey = key;
-        gsap.from(verdict, {
-          y: 18,
-          scale: 0.92,
-          autoAlpha: 0,
-          duration: motion(0.45),
-          ease: "back.out(1.4)",
-          clearProps: "transform,opacity,visibility",
-        });
-        gsap.from(watch.querySelector(".watch-nick"), {
-          y: 10,
-          autoAlpha: 0,
-          duration: motion(0.35),
-          clearProps: "transform,opacity,visibility",
-        });
-      }
-      return;
-    }
-
-    const bottle = watch.querySelector(".pour-bottle");
-    const liquid = watch.querySelector(".pour-liquid");
-    const label = watch.querySelector(".pour-label");
-    if (!bottle || !liquid) return;
-    if (key === ctx.lastPourKey && ctx.pourTl) return;
-
-    stopPour();
+    if (key === ctx.lastPourKey) return;
     ctx.lastPourKey = key;
-
-    gsap.set(bottle, { rotation: 0, x: 0, transformOrigin: "27px 108px" });
-    gsap.set(liquid, { y: 0 });
-    if (label) {
-      gsap.fromTo(
-        label,
-        { autoAlpha: 0.45 },
-        { autoAlpha: 1, duration: motion(0.9), yoyo: true, repeat: -1, ease: "sine.inOut" }
-      );
+    if (watch.dataset.watchMode === "done") {
+      const verdict = watch.querySelector(".watch-verdict");
+      if (verdict) {
+        gsap.from(verdict, { y: 24, scale: 0.9, autoAlpha: 0, duration: motion(0.45), ease: "back.out(1.6)", clearProps: "transform,opacity,visibility" });
+      }
+      const label = watch.querySelector(".watch-verdict-label");
+      if (label) gsap.from(label, { scale: 1.4, duration: motion(0.5), ease: "expo.out", clearProps: "transform" });
+    } else {
+      const ring = watch.querySelector(".turn-ring");
+      if (ring) gsap.from(ring, { scale: 0.5, autoAlpha: 0, duration: motion(0.5), ease: "back.out(1.8)", clearProps: "transform,opacity,visibility" });
+      gsap.from(watch.querySelectorAll(".watch-kicker, .watch-nick, .watch-line"), { y: 14, autoAlpha: 0, duration: motion(0.38), stagger: 0.06, clearProps: "transform,opacity,visibility" });
     }
-
-    if (ctx.reduceMotion) {
-      gsap.set(bottle, { rotation: 26, x: 4 });
-      gsap.set(liquid, { y: -30 });
-      return;
+    const items = watch.querySelectorAll(".queue-item, .queue-more");
+    if (items.length) {
+      gsap.from(items, { x: 28, autoAlpha: 0, duration: motion(0.4), stagger: 0.07, delay: motion(0.15), clearProps: "transform,opacity,visibility" });
     }
+  }
 
-    ctx.pourTl = gsap.timeline({ repeat: -1, defaults: { ease: "power1.inOut" } });
-    ctx.pourTl
-      .set(liquid, { y: 0 })
-      .to(bottle, { rotation: 28, x: 5, duration: 0.55 }, 0)
-      .to(liquid, { y: -30, duration: 0.7, ease: "power1.out" }, 0.18)
-      .to(bottle, { rotation: 0, x: 0, duration: 0.55 }, 1.05)
-      .to(liquid, { y: 0, duration: 0.55 }, 1.15)
-      .to({}, { duration: 0.3 });
+  function stopPour() {
+    ctx.lastPourKey = "";
   }
 
   function stopRevealCinema() {
@@ -95,7 +52,7 @@ export function createAnim(ctx) {
 
   function updateBoardCount(openCount) {
     const count = document.querySelector(".board-count");
-    if (!count) return;
+    if (!count || count.closest(".board.is-virtual")) return;
     const hidden = Math.max(0, 5 - openCount);
     count.innerHTML = t("table.boardOpen", { open: openCount, hidden });
     const row = document.querySelector(".board-row");
@@ -206,7 +163,6 @@ export function createAnim(ctx) {
         0.48
       )
       .to({}, { duration: motion(0.55) })
-      .to(line, { autoAlpha: 0, y: -10, duration: motion(0.32) }, "+=0")
       .to(
         row || board,
         {
@@ -309,6 +265,9 @@ export function createAnim(ctx) {
       const id = node.dataset.owedId;
       const amount = Number(node.dataset.owed);
       const previous = ctx.owedMap[id];
+      if (!viewChanged && previous != null && amount !== previous && !node.querySelector(".shot")) {
+        gsap.fromTo(node, { scale: 1.25, color: "#f4c56a" }, { scale: 1, color: "", duration: motion(0.45), ease: "back.out(2)", clearProps: "transform,color" });
+      }
       if (!viewChanged && previous != null && amount > previous) {
         gsap.from(node.querySelectorAll(".shot"), {
           y: 16,
@@ -322,6 +281,8 @@ export function createAnim(ctx) {
       }
       ctx.owedMap[id] = amount;
     });
+    animateHand();
+    animateShowdown();
     if (ctx.chooseView(ctx.state) === "table") {
       if (ctx.state.phase === "reveal") {
         stopPour();
@@ -370,12 +331,62 @@ export function createAnim(ctx) {
     }
   }
 
+  function animateHand() {
+    const box = document.querySelector(".hand-cards");
+    if (!box || !window.gsap) {
+      if (!box) ctx.lastHandKey = "";
+      return;
+    }
+    const key = `${ctx.state.handNumber}:${(ctx.state.myCards || []).join("")}`;
+    if (key === ctx.lastHandKey) return;
+    ctx.lastHandKey = key;
+    const cards = box.querySelectorAll(".pcard");
+    gsap.from(cards, {
+      y: 160,
+      x: (i) => (i ? -40 : 40),
+      rotation: (i) => (i ? 30 : -30),
+      autoAlpha: 0,
+      duration: motion(0.65),
+      stagger: 0.14,
+      delay: motion(0.35),
+      ease: "power3.out",
+      clearProps: "opacity,visibility,x,y",
+      onComplete: () => gsap.set(cards, { clearProps: "transform" }),
+    });
+    gsap.from(".hand-info", { autoAlpha: 0, y: 10, duration: motion(0.4), delay: motion(0.8), clearProps: "opacity,visibility,transform" });
+  }
+
+  function animateShowdown() {
+    const rows = document.querySelectorAll(".hand-row, .vote-card");
+    if (!rows.length || !window.gsap) {
+      if (!rows.length) ctx.lastShowdownKey = "";
+      return;
+    }
+    const key = `${ctx.state.handNumber}:${ctx.state.phase === "handEnd" ? "end" : "sd"}`;
+    if (key === ctx.lastShowdownKey) return;
+    ctx.lastShowdownKey = key;
+    gsap.from(rows, { y: 22, autoAlpha: 0, duration: motion(0.42), stagger: 0.09, clearProps: "transform,opacity,visibility" });
+    document.querySelectorAll(".hand-row-cards").forEach((group, row) => {
+      gsap.from(group.children, {
+        rotationY: 90,
+        duration: motion(0.4),
+        stagger: 0.08,
+        delay: motion(0.15 + row * 0.09),
+        ease: "power2.out",
+        clearProps: "transform",
+      });
+    });
+  }
+
   function finalAngle(spin) {
     return -(360 * 5 + spin.landing * (360 / spin.chambers));
   }
 
   function drawWheel(spin) {
-    const size = spin.chambers >= 10 ? 34 : spin.chambers >= 8 ? 42 : 54;
+    const size = spin.chambers >= 10 ? 34 : spin.chambers >= 8 ? 42 : 52;
+    const hotCount = spin.hot.filter(Boolean).length;
+    const kicker =
+      spin.trigger === "fold" ? t("spin.afterFold") : spin.trigger === "showdown" ? t("spin.atShowdown") : t("headline.spin");
     const step = 360 / spin.chambers;
     const chambers = spin.hot
       .map((hot, index) => {
@@ -388,7 +399,13 @@ export function createAnim(ctx) {
     ctx.overlay.hidden = false;
     ctx.overlay.className = "";
     ctx.overlay.innerHTML = `
+    <div class="spin-flash"></div>
     <div class="spin">
+      <div class="spin-head">
+        <p class="kicker">${esc(kicker)}</p>
+        <h2 class="spin-title">${esc(spin.nick)}</h2>
+        <span class="spin-chip${hotCount ? "" : " safe"}">${esc(t("spin.hot", { hot: hotCount, all: spin.chambers }))}</span>
+      </div>
       <div class="wheel-wrap">
         <div class="pointer"></div>
         <div class="wheel">${chambers}</div>
@@ -400,6 +417,26 @@ export function createAnim(ctx) {
       </div>
     </div>
   `;
+  }
+
+  function verdictFx(kind) {
+    if (!window.gsap || ctx.reduceMotion) return;
+    const flash = ctx.overlay.querySelector(".spin-flash");
+    const wrap = ctx.overlay.querySelector(".wheel-wrap");
+    const title = ctx.overlay.querySelector(".spin-copy h2");
+    if (flash) gsap.fromTo(flash, { autoAlpha: 1 }, { autoAlpha: 0, duration: 1.1, ease: "power2.out" });
+    if (kind === "drink" && wrap) {
+      gsap.fromTo(wrap, { x: 0 }, { x: 0, duration: 0.5, ease: "none",
+        keyframes: [{ x: -10 }, { x: 9 }, { x: -7 }, { x: 5 }, { x: -2 }, { x: 0 }] });
+      if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+    }
+    if (title) {
+      gsap.fromTo(title, { scale: kind === "drink" ? 1.35 : 0.7, autoAlpha: 0 },
+        { scale: 1, autoAlpha: 1, duration: 0.55, ease: kind === "drink" ? "expo.out" : "back.out(2)" });
+    }
+    if (kind === "soplica" && wrap) {
+      gsap.fromTo(wrap, { rotation: 0 }, { rotation: 360, duration: 0.9, ease: "power2.inOut", clearProps: "transform" });
+    }
   }
 
   function revealSpin(spin) {
@@ -423,10 +460,12 @@ export function createAnim(ctx) {
         if (ctx.shownSpin !== spin.id) return;
         if (spin.outcome === "soplica") {
           ctx.overlay.classList.add("soplica");
+          verdictFx("soplica");
           title.textContent = t("spin.soplica");
           hint.textContent = t("spin.safe");
         } else {
           ctx.overlay.classList.add("drink");
+          verdictFx("drink");
           title.textContent = t("spin.drink");
           hint.innerHTML = glassesHtml(spin.drinks, 6);
         }
@@ -444,14 +483,17 @@ export function createAnim(ctx) {
     }
     if (spin.outcome === "soplica") {
       ctx.overlay.classList.add("soplica");
+          verdictFx("soplica");
       title.textContent = t("spin.soplica");
       hint.textContent = t("spin.safe");
     } else if (spin.outcome === "drink") {
       ctx.overlay.classList.add("drink");
+          verdictFx("drink");
       title.textContent = t("spin.drink");
       hint.innerHTML = glassesHtml(spin.drinks, 6);
     } else {
       ctx.overlay.classList.add("safe");
+      verdictFx("safe");
       title.textContent = t("spin.safe");
       hint.textContent = t("spin.safePct", {
         pct: Math.round(((spin.chambers - spin.loaded) / spin.chambers) * 100),
@@ -504,7 +546,8 @@ export function createAnim(ctx) {
       },
     });
     ctx.spinTl
-      .from(wrap, { scale: 0.84, autoAlpha: 0, duration: 0.35 }, 0)
+      .from(ctx.overlay.querySelector(".spin-head"), { y: -16, autoAlpha: 0, duration: 0.35 }, 0)
+      .from(wrap, { scale: 0.7, rotation: -40, autoAlpha: 0, duration: 0.45, ease: "back.out(1.6)" }, 0)
       .to(wheel, { rotation: finalAngle(spin), duration: spinSeconds, ease: "power4.out" }, 0.12);
   }
 

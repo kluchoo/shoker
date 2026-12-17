@@ -7,27 +7,31 @@ import java.io.FileOutputStream
 object AssetExtractor {
     private const val ASSET_ROOT = "nodejs-project"
     private const val PREFS = "shoker_assets"
-    private const val KEY_VERSION = "copied_version"
+    private const val KEY_STAMP = "copied_stamp"
 
     fun ensureProject(context: Context): File {
         val target = File(context.filesDir, ASSET_ROOT)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val currentVersion = try {
-            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        // Każda instalacja APK (także z tym samym versionCode) zmienia lastUpdateTime,
+        // więc pliki gry są kopiowane na nowo po każdym nowym buildzie.
+        val currentStamp = try {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            "${info.longVersionCode}:${info.lastUpdateTime}"
         } catch (_: Exception) {
-            1L
+            ""
         }
-        val copied = prefs.getLong(KEY_VERSION, -1L)
+        val copied = prefs.getString(KEY_STAMP, null)
         val gameModule = File(target, "server/game.js")
         val needsRefresh =
             !target.exists() ||
-                copied != currentVersion ||
+                currentStamp.isEmpty() ||
+                copied != currentStamp ||
                 !gameModule.isFile ||
                 BuildConfig.DEBUG
         if (needsRefresh) {
             if (target.exists()) target.deleteRecursively()
             copyAssetFolder(context, ASSET_ROOT, target)
-            prefs.edit().putLong(KEY_VERSION, currentVersion).apply()
+            prefs.edit().putString(KEY_STAMP, currentStamp).apply()
         }
         return target
     }
