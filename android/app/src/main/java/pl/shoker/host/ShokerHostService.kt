@@ -205,4 +205,6 @@ object HostRuntime {
     @Volatile var errorMessage: String? = null
     @Volatile var lastStatus: ServerStatus = ServerStatus()
     @Volatile var mdns: MdnsSnapshot = MdnsSnapshot()
+    // Kod pokoju, który ten telefon założył na swoim serwerze (np. K7QX).
+    @Volatile var roomId: String? = null
 }

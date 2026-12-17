@@ -1,13 +1,14 @@
 package pl.shoker.host
 
 /**
- * Katalog gier, które telefon może hostować.
+ * Katalog gier, które telefon może hostować (menu gier w aplikacji).
  *
- * Każda gra to strona serwowana przez lokalny serwer Node (`path`), którą
- * aplikacja otwiera w WebView, a goście w przeglądarce. Nowa gra to:
- * 1) nowa pozycja tutaj z `available = true`,
- * 2) jej strona i logika po stronie serwera pod tą ścieżką.
- * Natywny kod (start serwera, udostępnianie, QR, ekran gry) jest wspólny.
+ * Wybór gry zakłada na lokalnym serwerze pokój tej gry (POST /api/rooms
+ * z `id` gry), a aplikacja i goście wchodzą pod /r/<kod pokoju>.
+ * Nowa gra to:
+ * 1) wpis w katalogu GAMES w server/rooms.js (fabryka gry),
+ * 2) wpis tutaj z tym samym `id` i `available = true`.
+ * Start serwera, udostępnianie, QR i ekran gry są wspólne.
  */
 data class GameEntry(
     val id: String,
@@ -15,7 +16,6 @@ data class GameEntry(
     val tagline: String,
     val players: String,
     val available: Boolean,
-    val path: String = "/",
     val glyph: String,
 )
 
@@ -26,12 +26,21 @@ object GameCatalog {
         tagline = "Karty fizyczne lub wirtualne, stawki w kieliszkach i ruletka po pasie.",
         players = "2–8 graczy",
         available = true,
-        path = "/",
         glyph = "♠",
+    )
+
+    val minefield = GameEntry(
+        id = "minefield",
+        title = "Pole minowe",
+        tagline = "Ogórki, Kieliszki i blef. Trafisz Kieliszek, to pijesz.",
+        players = "3–8 graczy",
+        available = true,
+        glyph = "!",
     )
 
     val games: List<GameEntry> = listOf(
         poker,
+        minefield,
         GameEntry(
             id = "dice",
             title = "Kości",

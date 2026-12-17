@@ -1,7 +1,8 @@
 import { inApp } from "./app-bridge.js";
 import { drinkNumber, esc, glassesHtml, labelDrinks, pickLine, waitLineFor } from "./format.js";
 import { getLocale, promptText, streetText, t } from "./i18n.js";
-import { settingsHtml } from "./lobby.js";
+import { inviteCardHtml, playersListHtml, qrZoomHtml, stakesPanelHtml } from "./host.js";
+import { chipsHtml } from "./menu.js";
 import { avatarHtml, cardBackHtml, cardFaceHtml, icon, isVirtual } from "./ui.js";
 
 export function boardRevealed(street) {
@@ -135,69 +136,73 @@ function seatsHtml(state, clientId) {
   `;
 }
 
-export function rosterSheetHtml(state, clientId) {
+export function rosterSheetHtml(state, clientId, ui = {}) {
   const host = state.you.isHost;
+  const tab = ui.tab || "players";
+  const room = state.room;
+  const kicker = [room ? t("rooms.code", { id: room.id }) : null, state.handNumber ? t("host.handN", { n: state.handNumber }) : null]
+    .filter(Boolean)
+    .join(" · ");
+  const tabBtn = (id, label) =>
+    `<button class="seg-opt${tab === id ? " is-on" : ""}" type="button" data-act="sheet-tab" data-tab="${id}" aria-pressed="${tab === id}">${esc(
+      label
+    )}</button>`;
+  const deciding =
+    state.phase === "betting" && state.decision ? state.players.find((player) => player.id === state.decision.playerId) : null;
+  let body = "";
+  if (tab === "players") {
+    body = `
+      ${
+        host && deciding && state.host.skip && deciding.id !== clientId
+          ? `<button class="quick-skip" type="button" data-act="skip">${icon("next")}<span><b>${esc(
+              t("watch.skipNick", { nick: deciding.nick })
+            )}</b><small>${esc(t("host.skipSub"))}</small></span></button>`
+          : ""
+      }
+      ${host ? `<p class="hint setup-tip">${esc(t("host.tapPlayer"))}</p>` : ""}
+      <div class="plist">${playersListHtml(state, clientId, { ...ui, scope: "sheet", statusText: playerStatus })}</div>`;
+  } else if (tab === "table") {
+    body = `
+      ${
+        host
+          ? `<div class="section-head"><h2>${esc(t("settings.title"))}</h2></div>${stakesPanelHtml(state)}`
+          : `<div class="section-head"><h2>${esc(t("settings.title"))}</h2></div><div class="chips">${chipsHtml(state)}</div>`
+      }
+      <div class="section-head"><h2>${esc(t("host.device"))}</h2></div>
+      <div class="pref-list">
+        <button class="pref" type="button" data-sheet="lang"><span>${esc(t("sheet.language"))}</span><b>${esc(
+          t(`lang.${getLocale()}`)
+        )}</b></button>
+        <button class="pref" type="button" data-sheet="mute"><span>${esc(t("host.sound"))}</span><b id="sheet-mute"></b></button>
+      </div>`;
+  } else {
+    body = `
+      ${inviteCardHtml(state, ui.shareIndex || 0)}
+      <p class="hint">${esc(t("lobby.wifiShort"))}</p>
+      ${
+        inApp
+          ? `<button class="pref app-pref" type="button" data-sheet="app"><span>${esc(t("sheet.appPanel"))}</span>${icon("next")}</button>`
+          : ""
+      }`;
+  }
   return `
     <div class="sheet-backdrop" data-sheet="close"></div>
     <div class="sheet-card" role="dialog" aria-modal="true" aria-label="${esc(t("sheet.title"))}">
       <div class="sheet-handle"></div>
       <div class="sheet-top">
         <div>
-          <p class="kicker">${esc(t("sheet.atTable"))}</p>
-          <h2>${esc(t("sheet.players", { n: state.players.length }))}</h2>
+          <p class="kicker">${esc(kicker || t("sheet.atTable"))}</p>
+          <h2>${esc(t("host.sheetTitle"))}</h2>
         </div>
         <button class="icon-btn" type="button" data-sheet="close" aria-label="${esc(t("sheet.close"))}">${icon("close")}</button>
       </div>
-      <div class="sheet-list">
-        ${state.players
-          .map((player, index) => {
-            const live = player.inHand && state.phase !== "lobby" && state.phase !== "handEnd";
-            const amount = live ? player.stake || 0 : player.owed || 0;
-            let meta = playerStatus(player);
-            if (!player.connected) meta += ` · ${t("lobby.offline")}`;
-            if (player.dealer) meta += ` · ${t("status.deals")}`;
-            if (player.id === clientId) meta += ` · ${t("lobby.you")}`;
-            return `
-            <div class="person">
-              ${avatarHtml(player)}
-              <span class="person-main">
-                <b>${esc(player.nick)}</b>
-                <small>${esc(meta)}</small>
-              </span>
-              <span class="person-side" data-owed-id="sheet-${esc(player.id)}" data-owed="${amount}">
-                ${esc(live ? t("sheet.stake") : t("sheet.drank"))} ${esc(drinkNumber(amount))}
-              </span>
-              ${
-                host
-                  ? `<span class="person-tools">
-                  <button class="tool" type="button" data-act="up" data-id="${esc(player.id)}" aria-label="${esc(t("lobby.moveUp"))}" ${
-                    index === 0 || !state.host.reorder ? "disabled" : ""
-                  }>${icon("up")}</button>
-                  ${
-                    player.id === clientId
-                      ? ""
-                      : `<button class="tool danger" type="button" data-act="kick" data-id="${esc(player.id)}" aria-label="${esc(
-                          t("lobby.kickNick", { nick: player.nick })
-                        )}">${icon("close")}</button>`
-                  }
-                </span>`
-                  : ""
-              }
-            </div>`;
-          })
-          .join("")}
+      <div class="seg seg-tabs" role="tablist">
+        ${tabBtn("players", t("host.tabPlayers", { n: state.players.length }))}
+        ${tabBtn("table", host ? t("host.tabTable") : t("host.tabSettings"))}
+        ${tabBtn("invite", t("host.tabInvite"))}
       </div>
-      ${host && state.host.settings ? settingsHtml(state) : ""}
-      <div class="sheet-section">
-        <p class="kicker" style="margin-bottom:8px">${esc(t("sheet.prefs"))}</p>
-        <div class="sheet-actions" style="margin-top:0">
-          <button class="lang-option" type="button" data-sheet="lang">${esc(t("sheet.language"))} · ${esc(
-            t(`lang.${getLocale()}`)
-          )}</button>
-          <button class="lang-option" type="button" data-sheet="mute" id="sheet-mute"></button>
-          ${inApp ? `<button class="lang-option" type="button" data-sheet="app">${esc(t("sheet.appPanel"))}</button>` : ""}
-        </div>
-      </div>
+      <div class="sheet-body">${body}</div>
+      ${ui.qrZoom ? qrZoomHtml(state, ui.shareIndex || 0) : ""}
     </div>
   `;
 }

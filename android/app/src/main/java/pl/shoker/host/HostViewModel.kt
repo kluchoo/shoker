@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
+import android.provider.Settings
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
@@ -21,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class AppScreen { Home, Instructions, Booting, Table }
 
@@ -51,6 +55,8 @@ data class HostUiState(
     val activeGameId: String = GameCatalog.poker.id,
     // Natywny arkusz stołu nad grą: udostępnianie, powrót do menu, koniec stołu.
     val panelOpen: Boolean = false,
+    // Kod pokoju tego telefonu na lokalnym serwerze. Link i QR prowadzą do /r/<kod>.
+    val roomId: String? = null,
 )
 
 class HostViewModel(app: Application) : AndroidViewModel(app) {
@@ -64,6 +70,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     private var socketConnectedForSession = false
     private var socketUrl: String? = null
     private var qrPreferFallback = false
+    private var roomRequest: Job? = null
     private var lastQrUrl: String? = null
     private val gameSocket = GameSocket(
         context = app,
@@ -92,11 +99,37 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
     val clientId: String get() = gameSocket.clientId
 
     init {
+        _ui.update { it.copy(roomId = HostRuntime.roomId) }
         refreshNetwork()
         startPolling()
         if (HostRuntime.state == HostRuntime.State.Running) {
             _ui.update { it.copy(screen = AppScreen.Table) }
         }
+    }
+
+    /** Zakłada pokój wybranej gry, gdy serwer już działa, a pokoju jeszcze nie ma (albo zniknął). */
+    private fun ensureRoom(status: ServerStatus) {
+        if (HostRuntime.state != HostRuntime.State.Running || !status.reachable) return
+        val current = HostRuntime.roomId
+        val known = status.roomIds
+        if (current != null && (known == null || current in known)) return
+        if (roomRequest?.isActive == true) return
+        val port = status.port.takeIf { it > 0 } ?: _ui.value.port
+        val game = _ui.value.activeGameId
+        roomRequest = viewModelScope.launch {
+            val id = withContext(Dispatchers.IO) {
+                StatusPoller.createRoom(port, game, clientId, deviceName())
+            } ?: return@launch
+            HostRuntime.roomId = id
+            _ui.update { it.copy(roomId = id) }
+            rebuildLinks()
+        }
+    }
+
+    private fun deviceName(): String {
+        val resolver = getApplication<Application>().contentResolver
+        val named = runCatching { Settings.Global.getString(resolver, "device_name") }.getOrNull()
+        return (named?.takeIf { it.isNotBlank() } ?: Build.MODEL ?: "Telefon").take(32)
     }
 
     fun openPanel() {
@@ -154,12 +187,15 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         }
         socketConnectedForSession = false
         HostRuntime.errorMessage = null
+        HostRuntime.roomId = null
+        roomRequest?.cancel()
         HostRuntime.state = HostRuntime.State.Starting
         val startedAt = System.currentTimeMillis()
         _ui.update {
             it.copy(
                 screen = AppScreen.Booting,
                 panelOpen = false,
+                roomId = null,
                 serverState = HostRuntime.State.Starting,
                 statusText = "Uruchamianie",
                 error = null,
@@ -203,11 +239,14 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         HostRuntime.state = HostRuntime.State.Stopped
         HostRuntime.lastStatus = ServerStatus(running = false)
         HostRuntime.errorMessage = null
+        HostRuntime.roomId = null
+        roomRequest?.cancel()
         ShokerHostService.stop(getApplication())
         _ui.update {
             it.copy(
                 screen = AppScreen.Home,
                 panelOpen = false,
+                roomId = null,
                 serverState = HostRuntime.State.Stopped,
                 statusText = "Zatrzymany",
                 playerCount = 0,
@@ -352,6 +391,8 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
             HostRuntime.errorMessage = "Serwer nie wystartował w ciągu 15 sekund"
         }
 
+        if (polled != null) ensureRoom(status)
+
         val effectiveState = HostRuntime.state
         val bootError = if (
             _ui.value.screen == AppScreen.Booting &&
@@ -396,11 +437,13 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rebuildLinks() {
         val current = _ui.value
-        val ipUrl = current.hostIp?.let { NetworkAddressFinder.httpUrl(it, current.port) }
+        // Link i QR prowadzą prosto do pokoju tego telefonu (/r/<kod>).
+        val roomPath = current.roomId?.let { "/r/$it" }.orEmpty()
+        val ipUrl = current.hostIp?.let { NetworkAddressFinder.httpUrl(it, current.port) + roomPath }
         val mdns = HostRuntime.mdns
         val domain = when (mdns.phase) {
             MdnsPhase.Ready, MdnsPhase.Conflict ->
-                mdns.hostname?.let { NetworkAddressFinder.httpUrl(it, current.port) }
+                mdns.hostname?.let { NetworkAddressFinder.httpUrl(it, current.port) + roomPath }
             else -> null
         }
         val preferred = domain ?: ipUrl

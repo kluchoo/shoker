@@ -14,6 +14,9 @@ import {
 import { lobbyHtml } from "./lobby.js";
 import { menuHtml, updateMenuPlayers } from "./menu.js";
 import { actionDockHtml, queueHudHtml, rosterSheetHtml, tableHtml } from "./table.js";
+import { createRoom, fetchRooms, normalizeCode, roomCodeFromUrl, roomGoneHtml, roomListHtml, roomsHtml } from "./rooms.js";
+import { presetValues } from "./host.js";
+import { minefieldClick, minefieldHtml } from "./minefield.js";
 import { loadCards } from "./ui.js";
 
 const root = document.getElementById("root");
@@ -63,8 +66,19 @@ let sheetOpen = false;
 let watchFlash = null;
 let watchFlashTimer = null;
 let lastTableDomKey = "";
-let menuStep = "home";
+let menuStep = "join";
+// Kod pokoju z adresu (/r/K7QX). Bez kodu strona pokazuje listę pokoi w sieci.
+const roomCode = roomCodeFromUrl();
+let roomGone = false;
+let roomsData = null;
+let roomsKey = "";
+let creatingRoom = false;
 let shareIndex = 0;
+// Zarządzanie stołem: rozwinięty gracz, potwierdzenie wyrzucenia, zakładka arkusza, powiększony QR.
+let expandedPlayer = null;
+let kickConfirm = null;
+let sheetTab = "players";
+let qrZoom = false;
 let handHidden = false;
 let lastNoticeId = null;
 
@@ -80,7 +94,7 @@ if (window.gsap) {
   });
 }
 
-const socket = io({ autoConnect: false });
+const socket = io({ autoConnect: false, auth: { room: roomCode || "" } });
 
 function syncChrome() {
   document.documentElement.lang = getLocale();
@@ -93,7 +107,7 @@ function syncChrome() {
   }
   if (langTitle) langTitle.textContent = t("lang.choose");
   const sheetMute = document.getElementById("sheet-mute");
-  if (sheetMute) sheetMute.textContent = muteBtn.textContent;
+  if (sheetMute) sheetMute.textContent = isAudioOn() ? t("host.on") : t("host.off");
   renderLangMenu();
 }
 
@@ -193,12 +207,43 @@ socket.on("state", (next) => {
 });
 
 socket.on("toast", (payload) => showToast(serverMessage(payload)));
-socket.connect();
+function onRoomGone() {
+  roomGone = true;
+  ctx.state = null;
+  socket.io.opts.reconnection = false;
+  socket.disconnect();
+  net.hidden = true;
+  render();
+}
+socket.on("roomMissing", onRoomGone);
+socket.on("roomClosed", onRoomGone);
+if (roomCode) socket.connect();
+else startRoomBrowser();
+
+function startRoomBrowser() {
+  net.hidden = true;
+  const load = () =>
+    fetchRooms()
+      .then((data) => {
+        roomsData = data;
+        render();
+      })
+      .catch(() => {});
+  load();
+  setInterval(load, 2500);
+}
 
 root.addEventListener("click", onClick);
 dock?.addEventListener("click", onClick);
 root.addEventListener("submit", (event) => {
   event.preventDefault();
+  if (event.target.id === "code-form") {
+    const field = document.getElementById("room-code");
+    const code = normalizeCode(field && field.value);
+    if (code) window.location.href = `/r/${code}`;
+    else showToast(t("rooms.badCode"));
+    return;
+  }
   sendJoin();
 });
 root.addEventListener("input", (event) => {
@@ -241,7 +286,25 @@ function uuid() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+function renderRooms(fresh) {
+  if (dock) dock.hidden = true;
+  document.body.classList.remove("table-view", "dock-open");
+  if (fresh) {
+    roomsKey = "";
+    root.innerHTML = roomsHtml(roomsData, { creating: creatingRoom });
+  }
+  const key = JSON.stringify(roomsData ? roomsData.rooms : null);
+  if (key === roomsKey) return;
+  roomsKey = key;
+  const list = document.getElementById("room-list");
+  const count = document.getElementById("rooms-count");
+  if (list) list.innerHTML = roomListHtml(roomsData);
+  if (count) count.textContent = roomsData && roomsData.rooms.length ? String(roomsData.rooms.length) : "";
+}
+
 function chooseView(current) {
+  if (!roomCode) return "rooms";
+  if (roomGone) return "gone";
   if (!current) return "wait";
   if (!current.you.isHost && !current.you.seated) return "menu";
   return current.phase === "lobby" ? "lobby" : "table";
@@ -255,20 +318,31 @@ function render() {
     "your-turn",
     !!(state && state.phase === "betting" && state.decision && state.decision.playerId === clientId)
   );
-  if (view !== "menu") menuStep = "home";
+  if (view !== "menu") menuStep = "join";
   const mountKey = view === "menu" ? `menu:${menuStep}` : view;
+  if (view === "rooms") {
+    renderRooms(mountKey !== mounted);
+    mounted = mountKey;
+    return;
+  }
   if (mountKey !== mounted) {
     mounted = mountKey;
+    if (view === "gone") root.innerHTML = roomGoneHtml(roomCode);
     if (view === "menu") root.innerHTML = menuHtml(state, menuStep);
     if (view === "wait") root.innerHTML = `<p class="wait">${t("wait.connecting")}</p>`;
   }
+  if (state && state.game === "minefield" && (view === "lobby" || view === "table")) {
+    renderMinefield(state, view);
+    return;
+  }
+  lastMinefieldHtml = "";
   if (view === "menu") updateMenuPlayers(state);
   if (view === "lobby") {
     lastTableDomKey = "";
     const field = document.getElementById("seat-nick");
     const typing = field && document.activeElement === field;
     const draft = field ? field.value : "";
-    root.innerHTML = lobbyHtml(state, clientId, { shareIndex });
+    root.innerHTML = lobbyHtml(state, clientId, { shareIndex, expanded: expandedPlayer, kickConfirm, qrZoom });
     const again = document.getElementById("seat-nick");
     if (again && draft) {
       again.value = draft;
@@ -304,6 +378,37 @@ function render() {
   anim.syncRoulette();
   syncLive();
   anim.animate(viewChanged);
+}
+
+// Pole minowe ma własny widok (public/js/minefield.js); stół pokera i dok zostają ukryte.
+let lastMinefieldHtml = "";
+let lastMinefieldTurn = null;
+function renderMinefield(state, view) {
+  const field = document.getElementById("seat-nick");
+  const typing = field && document.activeElement === field;
+  const draft = field ? field.value : "";
+  const html = minefieldHtml(state, clientId, { shareIndex });
+  if (html !== lastMinefieldHtml) {
+    lastMinefieldHtml = html;
+    root.innerHTML = html;
+    const again = document.getElementById("seat-nick");
+    if (again && draft) {
+      again.value = draft;
+      if (typing) again.focus();
+    }
+  }
+  lastTableDomKey = "";
+  const myTurn = state.turnId === clientId && ["build", "bid", "reveal"].includes(state.phase);
+  if (myTurn && lastMinefieldTurn !== `${state.round}|${state.phase}|${state.turnId}`) {
+    if (navigator.vibrate) navigator.vibrate(40);
+    chime(660, 0.08, "triangle", 0.05);
+  }
+  lastMinefieldTurn = myTurn ? `${state.round}|${state.phase}|${state.turnId}` : null;
+  document.body.classList.toggle("table-view", true);
+  document.body.classList.toggle("lobby-view", view === "lobby");
+  document.body.classList.remove("watching", "is-revealing", "is-voting", "is-summary", "your-turn");
+  syncDock();
+  syncSheet();
 }
 
 function syncDock() {
@@ -385,16 +490,26 @@ function syncSheet() {
   }
   sheet.hidden = false;
   const scroll = sheet.querySelector(".sheet-card")?.scrollTop || 0;
-  sheet.innerHTML = rosterSheetHtml(ctx.state, clientId);
+  sheet.innerHTML = rosterSheetHtml(ctx.state, clientId, {
+    tab: sheetTab,
+    expanded: expandedPlayer,
+    kickConfirm,
+    shareIndex,
+    qrZoom,
+  });
   const card = sheet.querySelector(".sheet-card");
   if (card) card.scrollTop = scroll;
   const sheetMute = document.getElementById("sheet-mute");
-  if (sheetMute) sheetMute.textContent = muteBtn.textContent;
+  if (sheetMute) sheetMute.textContent = isAudioOn() ? t("host.on") : t("host.off");
 }
 
 function openSheet() {
   if (!ctx.state || chooseView(ctx.state) !== "table") return;
   sheetOpen = true;
+  sheetTab = "players";
+  expandedPlayer = null;
+  kickConfirm = null;
+  qrZoom = false;
   syncSheet();
   if (navigator.vibrate) navigator.vibrate(18);
   if (window.gsap) {
@@ -543,6 +658,11 @@ function onClick(event) {
     return;
   }
   const menuLink = event.target.closest("[data-menu]");
+  if (menuLink && menuLink.dataset.menu === "home") {
+    // Wstecz z poczekalni pokoju: w aplikacji arkusz stołu, w przeglądarce lista pokoi.
+    if (!appOpenPanel()) window.location.href = "/";
+    return;
+  }
   if (menuLink) {
     menuStep = menuLink.dataset.menu === "join" ? "join" : "home";
     render();
@@ -553,13 +673,56 @@ function onClick(event) {
   if (!button || button.disabled) return;
   unlockAudio();
   const act = button.dataset.act;
+  if (
+    ctx.state &&
+    ctx.state.game === "minefield" &&
+    minefieldClick(button, ctx.state, {
+      emit: (event, payload) => socket.emit(event, payload),
+      rerender: () => {
+        lastMinefieldHtml = "";
+        render();
+      },
+    })
+  ) {
+    return;
+  }
   if (act === "start") socket.emit("start");
   if (act === "enter" || act === "fold" || act === "allin") socket.emit("act", { type: act });
   if (act === "reveal") socket.emit("reveal");
   if (act === "next") socket.emit("next");
   if (act === "ready") socket.emit("ready", { ready: true });
   if (act === "skip") socket.emit("skip");
-  if (act === "kick") socket.emit("kick", { playerId: button.dataset.id });
+  if (act === "kick") {
+    // Pierwsze stuknięcie uzbraja przycisk, drugie wyrzuca.
+    if (kickConfirm !== button.dataset.id) {
+      kickConfirm = button.dataset.id;
+      if (navigator.vibrate) navigator.vibrate(20);
+      render();
+      return;
+    }
+    kickConfirm = null;
+    expandedPlayer = null;
+    socket.emit("kick", { playerId: button.dataset.id });
+  }
+  if (act === "player-menu") {
+    expandedPlayer = expandedPlayer === button.dataset.id ? null : button.dataset.id;
+    kickConfirm = null;
+    render();
+  }
+  if (act === "sheet-tab") {
+    sheetTab = button.dataset.tab || "players";
+    expandedPlayer = null;
+    kickConfirm = null;
+    syncSheet();
+  }
+  if (act === "preset") {
+    const values = presetValues(button.dataset.preset);
+    if (values) sendSettings(values);
+  }
+  if (act === "qr-zoom" || act === "qr-close") {
+    qrZoom = act === "qr-zoom";
+    render();
+  }
   if (act === "winner") socket.emit("winner", { playerId: button.dataset.id });
   if (act === "up" || act === "down") {
     socket.emit("reorder", { playerId: button.dataset.id, direction: act === "up" ? -1 : 1 });
@@ -573,6 +736,21 @@ function onClick(event) {
   }
   if (act === "copy") copyText(button.dataset.url || "");
   if (act === "app-share") appShare(button.dataset.url || "");
+  if (act === "create-room" && !creatingRoom) {
+    creatingRoom = true;
+    mounted = "";
+    render();
+    createRoom(button.dataset.game || "poker", clientId)
+      .then((data) => {
+        window.location.href = data.path;
+      })
+      .catch(() => {
+        creatingRoom = false;
+        mounted = "";
+        render();
+        showToast(t("rooms.createFail"));
+      });
+  }
   if (act === "toggle-hand") {
     handHidden = !handHidden;
     if (navigator.vibrate) navigator.vibrate(12);

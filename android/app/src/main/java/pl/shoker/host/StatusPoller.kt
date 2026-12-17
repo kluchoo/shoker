@@ -18,6 +18,8 @@ data class ServerStatus(
     val portWarning: String? = null,
     val reachable: Boolean = false,
     val error: String? = null,
+    // Kody pokoi otwartych na serwerze; null, gdy serwer ich nie podał.
+    val roomIds: List<String>? = null,
 )
 
 data class ControlResult(
@@ -140,6 +142,33 @@ object StatusPoller {
         return !fetch().running
     }
 
+    /** Zakłada pokój na lokalnym serwerze; ten telefon zostaje jego hostem. Zwraca kod pokoju. */
+    fun createRoom(port: Int, game: String, hostId: String, hostName: String): String? {
+        val payload = JSONObject()
+            .put("game", game)
+            .put("hostId", hostId)
+            .put("hostName", hostName)
+            .toString()
+        return try {
+            val conn = (URL("http://127.0.0.1:$port/api/rooms").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 2000
+                readTimeout = 4000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) return null
+            JSONObject(body).optString("id").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun getJson(urlValue: String): JSONObject? {
         return try {
             val conn = (URL(urlValue).openConnection() as HttpURLConnection).apply {
@@ -165,6 +194,10 @@ object StatusPoller {
             port = json.optInt("port", 80),
             portWarning = json.optString("portWarning").ifBlank { null },
             reachable = reachable,
+            roomIds = json.optJSONArray("rooms")?.let { rooms ->
+                List(rooms.length()) { index -> rooms.optJSONObject(index)?.optString("id").orEmpty() }
+                    .filter { it.isNotBlank() }
+            },
         )
     }
 }

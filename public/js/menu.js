@@ -2,7 +2,8 @@ import { esc } from "./format.js";
 import { t } from "./i18n.js";
 import { avatarHtml, cardFaceHtml, icon, isVirtual } from "./ui.js";
 
-// Menu gier. Krok "home" to biblioteka gier, krok "join" to wpisanie nicku przy stole pokera.
+// Wejście do pokoju. Krok "join" to wpisanie nicku przy stole; krok "home" został jako stara biblioteka gier
+// (listę pokoi i tworzenie nowych pokazuje teraz rooms.js).
 
 const SOON = [
   { mark: "K", key: "games.dice" },
@@ -69,8 +70,8 @@ function joinHtml(state) {
       <div class="topline">
         <button class="icon-btn" type="button" data-menu="home" aria-label="${esc(t("common.back"))}">${icon("back")}</button>
         <div class="topline-text">
-          <p class="kicker">${esc(t("join.kicker"))}</p>
-          <p class="topline-title">${esc(t("games.poker"))}</p>
+          <p class="kicker">${esc(roomLine(state))}</p>
+          <p class="topline-title">${esc((state && state.room && state.room.title) || t("games.poker"))}</p>
         </div>
       </div>
       ${
@@ -96,6 +97,13 @@ function joinHtml(state) {
       </form>
     </section>
   `;
+}
+
+function roomLine(state) {
+  const room = state && state.room;
+  if (!room) return t("join.kicker");
+  const code = t("rooms.code", { id: room.id });
+  return room.host ? `${code} · ${t("rooms.host", { nick: room.host })}` : code;
 }
 
 export function chipsHtml(state) {

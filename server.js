@@ -7,6 +7,8 @@ const express = require("express");
 const { Server } = require("socket.io");
 const QRCode = require("qrcode");
 const { createGame, labelDrinks, REVEAL } = require("./server/game");
+const { createRooms, GAMES } = require("./server/rooms");
+const { createDiscovery } = require("./server/discovery");
 
 const DEFAULT_PORT = 3000;
 const ANDROID_PORT = 80;
@@ -80,11 +82,11 @@ function rank(ip) {
   return 3;
 }
 
-async function buildUrls(port = PORT, advertisedHost = null) {
+async function buildUrls(port = PORT, advertisedHost = null, suffix = "") {
   const hosts = joinHosts(normalizeAdvertisedHost(advertisedHost), lanAddresses());
   const urls = [];
   for (const ip of hosts) {
-    const url = formatHttpUrl(ip, port);
+    const url = `${formatHttpUrl(ip, port).replace(/\/$/, "")}${suffix}`;
     let qr = "";
     try {
       qr = await QRCode.toDataURL(url, {
@@ -143,24 +145,28 @@ function describeBind(server) {
 }
 
 function getRuntimeStatus() {
-  if (!runtime || !runtime.running || !runtime.game) {
+  if (!runtime || !runtime.running || !runtime.rooms) {
     return {
       running: false,
       phase: null,
       playerCount: 0,
       connectedCount: 0,
+      roomCount: 0,
+      rooms: [],
       port: runtime ? runtime.port : resolvePort(),
       portWarning: runtime && runtime.portWarning ? runtime.portWarning : null,
       advertisedHost: null,
       bindHost: null,
     };
   }
-  const gameStatus = runtime.game.getStatus();
+  const totals = runtime.rooms.totals();
   return {
     running: true,
-    phase: gameStatus.phase,
-    playerCount: gameStatus.playerCount,
-    connectedCount: gameStatus.connectedCount,
+    phase: totals.phase,
+    playerCount: totals.playerCount,
+    connectedCount: totals.connectedCount,
+    roomCount: totals.roomCount,
+    rooms: runtime.rooms.list(),
     port: runtime.port,
     portWarning: runtime.portWarning || null,
     advertisedHost: runtime.advertisedHost || null,
@@ -194,23 +200,18 @@ async function stopServer() {
   if (!current) return { ok: true };
   runtime = null;
   current.running = false;
-  if (current.game) {
+  if (current.sweepTimer) clearInterval(current.sweepTimer);
+  if (current.discovery) {
+    current.discovery.close();
+    current.discovery = null;
+  }
+  if (current.rooms) {
     try {
-      current.game.dispose();
+      current.rooms.disposeAll();
     } catch (_error) {
       /* ignore */
     }
-    current.game = null;
-  }
-  if (current.sockets) {
-    for (const socket of current.sockets.values()) {
-      try {
-        socket.disconnect(true);
-      } catch (_error) {
-        /* ignore */
-      }
-    }
-    current.sockets.clear();
+    current.rooms = null;
   }
   if (current.io) {
     try {
@@ -237,7 +238,7 @@ async function stopServer() {
 }
 
 async function updateAdvertisedHost(name) {
-  if (!runtime || !runtime.running || !runtime.game) return { ok: false };
+  if (!runtime || !runtime.running || !runtime.rooms) return { ok: false };
   const host = normalizeAdvertisedHost(name);
   const urls = await buildUrls(runtime.port, host);
   const urlKey = urls.map((item) => item.url).join("|");
@@ -246,8 +247,7 @@ async function updateAdvertisedHost(name) {
   }
   runtime.advertisedHost = host;
   runtime.urlKey = urlKey;
-  runtime.game.setUrls(urls);
-  if (typeof runtime.broadcast === "function") runtime.broadcast();
+  if (typeof runtime.refreshRoomUrls === "function") await runtime.refreshRoomUrls();
   return { ok: true, advertisedHost: host, port: runtime.port };
 }
 
@@ -265,20 +265,64 @@ async function startServer(options = {}) {
   const publicDir = resolvePublicDir(options);
   const vendorDir = resolveVendorDir(options);
   const urls = await buildUrls(port);
-  const sockets = new Map();
+  const serverName = String(options.name || process.env.SHOKER_NAME || os.hostname() || "Shoker").slice(0, 40);
 
-  let game;
-  function broadcast() {
-    if (!game) return;
-    for (const [id, socket] of sockets) socket.emit("state", game.view(id));
+  function roomView(room, clientId) {
+    return {
+      ...room.game.view(clientId),
+      room: { id: room.id, game: room.gameId, title: room.title, host: rooms.summary(room).host },
+    };
   }
-  game = createGame(Math.random, broadcast);
-  game.setUrls(urls);
+
+  function broadcast(room) {
+    if (!room || !room.game) return;
+    for (const [id, socket] of room.sockets) socket.emit("state", roomView(room, id));
+  }
+
+  const rooms = createRooms({ onRoomChange: (room) => broadcast(room) });
+
+  async function applyRoomUrls(room) {
+    const host = runtime ? runtime.advertisedHost : null;
+    room.urls = await buildUrls(port, host, `/r/${room.id}`);
+    room.game.setUrls(room.urls);
+  }
+
+  async function refreshRoomUrls() {
+    for (const room of rooms.all()) {
+      await applyRoomUrls(room);
+      broadcast(room);
+    }
+  }
 
   const app = express();
+  app.use(express.json({ limit: "8kb" }));
 
   app.get("/api/status", (_req, res) => {
     res.json(getRuntimeStatus());
+  });
+
+  app.get("/api/rooms", (_req, res) => {
+    const local = rooms.list().map((room) => ({ ...room, url: `/r/${room.id}`, server: serverName, remote: false }));
+    const remote = runtime && runtime.discovery ? runtime.discovery.peerRooms() : [];
+    res.set("Cache-Control", "no-store");
+    res.json({
+      server: { name: serverName },
+      games: Object.values(GAMES).map((game) => ({ id: game.id, title: game.title, maxPlayers: game.maxPlayers })),
+      rooms: [...local, ...remote],
+    });
+  });
+
+  app.post("/api/rooms", async (req, res) => {
+    const body = req.body || {};
+    const hostId = validId(body.hostId) ? body.hostId : null;
+    const created = rooms.create({ game: body.game || "poker", hostId, hostName: body.hostName || "" });
+    if (!created.ok) {
+      res.status(400).json(created);
+      return;
+    }
+    await applyRoomUrls(created.room);
+    if (runtime && runtime.discovery) runtime.discovery.send();
+    res.json({ ok: true, id: created.room.id, path: `/r/${created.room.id}`, room: rooms.summary(created.room) });
   });
 
   app.post("/api/shutdown", async (req, res) => {
@@ -292,20 +336,26 @@ async function startServer(options = {}) {
     });
   });
 
+  // Link pokoju (/r/K7QX) to ta sama strona: kod czyta klient.
+  app.get(["/r/:code", "/r/:code/"], (_req, res) => {
+    res.set("Cache-Control", "no-cache");
+    res.sendFile(path.join(publicDir, "index.html"));
+  });
+
   app.use(express.static(publicDir, { maxAge: 0 }));
   app.use("/vendor", express.static(vendorDir, { maxAge: "1d" }));
 
   const server = http.createServer(app);
   const io = new Server(server);
 
-  function bind(socket, clientId) {
-    const previous = sockets.get(clientId);
+  function bind(room, socket, clientId) {
+    const previous = room.sockets.get(clientId);
     if (previous && previous !== socket) {
       previous.data.replaced = true;
       previous.disconnect(true);
     }
     socket.data.clientId = clientId;
-    sockets.set(clientId, socket);
+    room.sockets.set(clientId, socket);
   }
 
   function reply(socket, result) {
@@ -319,94 +369,71 @@ async function startServer(options = {}) {
   }
 
   io.on("connection", (socket) => {
+    const auth = (socket.handshake && socket.handshake.auth) || {};
+    const query = (socket.handshake && socket.handshake.query) || {};
+    const room = rooms.get(auth.room || query.room);
+    if (!room) {
+      socket.emit("roomMissing", { id: auth.room || query.room || null });
+      socket.disconnect(true);
+      return;
+    }
+    const game = room.game;
+
+    // Każde zdarzenie gracza idzie do gry jego pokoju.
+    function on(event, handler) {
+      socket.on(event, (payload = {}) => {
+        const clientId = socket.data.clientId;
+        if (!clientId || !rooms.get(room.id)) return;
+        rooms.touch(room);
+        reply(socket, handler(clientId, payload || {}));
+      });
+    }
+
     socket.on("hello", ({ clientId } = {}) => {
       if (!validId(clientId)) return;
-      bind(socket, clientId);
+      bind(room, socket, clientId);
+      rooms.touch(room);
       game.setConnected(clientId, true);
     });
 
-    socket.on("host", (payload = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.claimHost(clientId, payload));
-    });
-
-    socket.on("join", ({ nick } = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.join(clientId, nick));
-    });
-
-    socket.on("settings", (payload = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.updateSettings(clientId, payload));
-    });
-
-    socket.on("reorder", ({ playerId, direction } = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.reorder(clientId, playerId, Number(direction)));
-    });
-
-    socket.on("kick", ({ playerId } = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.kick(clientId, playerId));
-    });
-
-    socket.on("start", () => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.start(clientId));
-    });
-
-    socket.on("act", ({ type } = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.act(clientId, type));
-    });
-
-    socket.on("reveal", () => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.reveal(clientId));
-    });
-
-    socket.on("winner", ({ playerId } = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.castVote(clientId, playerId));
-    });
-
-    socket.on("ready", (payload = {}) => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.setReady(clientId, payload.ready !== false));
-    });
-
-    socket.on("next", () => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.nextHand(clientId));
-    });
-
-    socket.on("skip", () => {
-      const clientId = socket.data.clientId;
-      if (!clientId) return;
-      reply(socket, game.skip(clientId));
-    });
+    on("host", (clientId, payload) => game.claimHost(clientId, payload));
+    on("join", (clientId, { nick }) => game.join(clientId, nick));
+    on("settings", (clientId, payload) => game.updateSettings(clientId, payload));
+    on("reorder", (clientId, { playerId, direction }) => game.reorder(clientId, playerId, Number(direction)));
+    on("kick", (clientId, { playerId }) => game.kick(clientId, playerId));
+    on("start", (clientId) => game.start(clientId));
+    on("act", (clientId, { type }) => game.act(clientId, type));
+    on("reveal", (clientId) => game.reveal(clientId));
+    on("winner", (clientId, { playerId }) => game.castVote(clientId, playerId));
+    on("ready", (clientId, payload) => game.setReady(clientId, payload.ready !== false));
+    on("next", (clientId) => game.nextHand(clientId));
+    on("skip", (clientId) => game.skip(clientId));
+    // Pole minowe: wszystkie ruchy gracza idą jednym zdarzeniem { type, card, amount, playerId }.
+    if (room.gameId === "minefield") on("mf", (clientId, payload) => game.act(clientId, payload));
 
     socket.on("disconnect", () => {
       if (socket.data.replaced) return;
       const clientId = socket.data.clientId;
       if (!clientId) return;
-      if (sockets.get(clientId) === socket) {
-        sockets.delete(clientId);
-        game.setConnected(clientId, false);
+      if (room.sockets.get(clientId) === socket) {
+        room.sockets.delete(clientId);
+        rooms.touch(room);
+        if (rooms.get(room.id)) game.setConnected(clientId, false);
       }
     });
   });
+
+  const discovery =
+    options.discovery === false
+      ? null
+      : createDiscovery({
+          getAnnouncement: () =>
+            runtime && runtime.running ? { name: serverName, port, rooms: rooms.list() } : null,
+          log: (line) => console.error(line),
+        });
+
+  const sweepTimer = setInterval(() => rooms.sweep(), 60 * 1000);
+  if (sweepTimer.unref) sweepTimer.unref();
 
   runtime = {
     running: false,
@@ -416,9 +443,11 @@ async function startServer(options = {}) {
     urlKey: urls.map((item) => item.url).join("|"),
     server,
     io,
-    game,
-    sockets,
-    broadcast,
+    rooms,
+    discovery,
+    sweepTimer,
+    refreshRoomUrls,
+    name: serverName,
   };
 
   await new Promise((resolve, reject) => {
@@ -435,11 +464,9 @@ async function startServer(options = {}) {
       } catch (_error) {
         /* ignore */
       }
-      try {
-        game.dispose();
-      } catch (_error) {
-        /* ignore */
-      }
+      clearInterval(sweepTimer);
+      if (discovery) discovery.close();
+      rooms.disposeAll();
       runtime = null;
       reject(error);
     };

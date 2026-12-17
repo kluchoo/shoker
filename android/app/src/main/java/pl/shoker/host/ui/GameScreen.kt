@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -69,7 +70,8 @@ fun GameScreen(
 ) {
     val game = GameCatalog.find(state.activeGameId)
     val port = state.port.takeIf { it > 0 } ?: 80
-    val url = "http://127.0.0.1:$port${game.path}?app=1"
+    // Gra ładuje pokój tego telefonu; dopóki serwer go nie założy, pokazujemy krótkie czekanie.
+    val url = state.roomId?.let { "http://127.0.0.1:$port/r/$it?app=1" }
     val bridge = remember(clientId) { AppBridge(clientId) }
     bridge.onShare = onShareUrl
     bridge.onPanel = onOpenPanel
@@ -82,7 +84,18 @@ fun GameScreen(
             .background(ShokerColors.bg)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        GameWebView(url = url, bridge = bridge, modifier = Modifier.fillMaxSize())
+        if (url != null) {
+            GameWebView(url = url, bridge = bridge, modifier = Modifier.fillMaxSize())
+        } else {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(color = ShokerColors.accent, strokeWidth = 3.dp)
+                VerticalSpace(14)
+                Text("Otwieram pokój…", style = MaterialTheme.typography.bodyLarge, color = ShokerColors.muted)
+            }
+        }
     }
 
     if (state.panelOpen) {
@@ -110,6 +123,9 @@ fun GameScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("STÓŁ", style = MaterialTheme.typography.labelMedium, color = ShokerColors.accent)
                         Text(game.title, style = MaterialTheme.typography.titleLarge, color = ShokerColors.text)
+                        if (state.roomId != null) {
+                            Text("Kod pokoju: ${state.roomId}", style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                     StatusPill(
                         text = if (state.serverState == HostRuntime.State.Running) {
