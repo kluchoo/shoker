@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#090A0D</color>
-    <color name="shoker_bg">#090A0D</color>
+    <color name="ic_launcher_background">#0B0C10</color>
+    <color name="shoker_bg">#0B0C10</color>
     <color name="shoker_accent">#F4C56A</color>
 </resources>

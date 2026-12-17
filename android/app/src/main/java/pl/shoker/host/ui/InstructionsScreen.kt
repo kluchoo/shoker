@@ -33,7 +33,7 @@ fun InstructionsScreen(onBack: () -> Unit) {
                 color = ShokerColors.text,
             )
             Text(
-                "Karty rozdajecie fizycznie. Telefon prowadzi kolejkę, stawki w kieliszkach i ruletkę wypicia.",
+                "Telefon jest stołem: prowadzi kolejkę, stawki w kieliszkach i ruletkę. Karty mogą być fizyczne albo wirtualne, rozdawane przez telefon.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = ShokerColors.muted,
                 modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
@@ -54,7 +54,7 @@ fun InstructionsScreen(onBack: () -> Unit) {
                     "Goście łączą się z Twoim hotspotem.",
                     "W przeglądarce wpisują http://shoker.local albo skanują QR.",
                     "Jak domena nie działa na ich telefonie, używają adresu IP pod spodem.",
-                    "Ty zostajesz hostem gry w aplikacji — nie muszą nic instalować.",
+                    "Ty grasz i ustawiasz stół w aplikacji, goście nie muszą nic instalować.",
                 ),
             )
             VerticalSpace(14)
@@ -62,9 +62,9 @@ fun InstructionsScreen(onBack: () -> Unit) {
                 title = "Rozdanie",
                 lines = listOf(
                     "Ustaw wejście, all-in, komory i Soplicę.",
-                    "Gdy są co najmniej 2 osoby, naciśnij Start.",
-                    "Po okrążeniu odkrywasz karty. Na showdown wskazujesz zwycięzcę.",
-                    "Przegrani z stawką kręcą ruletkę — ryzyko rośnie z ulicą.",
+                    "Wybierz karty fizyczne albo wirtualne. Gdy są co najmniej 2 osoby, rozdaj.",
+                    "Po okrążeniu odkrywasz karty. Przy kartach fizycznych wskazujesz zwycięzcę, wirtualne ocenia telefon.",
+                    "Kto spasuje, od razu kręci ruletkę. Przegrani ze stawką kręcą ją na koniec.",
                 ),
             )
             VerticalSpace(24)

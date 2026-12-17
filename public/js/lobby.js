@@ -1,4 +1,5 @@
 import { drinkNumber, esc, glassesHtml, minAllInForEntry } from "./format.js";
+import { inApp } from "./app-bridge.js";
 import { t } from "./i18n.js";
 import { chipsHtml } from "./menu.js";
 import { avatarHtml, icon, isVirtual } from "./ui.js";
@@ -60,6 +61,7 @@ function shareBlock(state, shareIndex) {
         <small>${esc(t("lobby.share"))}</small>
         <a class="share-url" href="${esc(item.url)}">${esc(label)}</a>
         <div class="share-actions">
+          ${inApp ? `<button type="button" data-act="app-share" data-url="${esc(item.url)}">${esc(t("lobby.send"))}</button>` : ""}
           <button type="button" data-act="copy" data-url="${esc(item.url)}">${esc(t("lobby.copy"))}</button>
           ${
             state.urls.length > 1

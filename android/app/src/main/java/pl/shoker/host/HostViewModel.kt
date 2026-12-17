@@ -10,7 +10,6 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,7 +21,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 enum class AppScreen { Home, Instructions, Booting, Table }
 
@@ -49,6 +47,10 @@ data class HostUiState(
     val socketReady: Boolean = false,
     val bootStartedAtMs: Long = 0L,
     val bootElapsedMs: Long = 0L,
+    // Gra wybrana w menu gier (GameCatalog). Na razie serwer hostuje tylko pokera.
+    val activeGameId: String = GameCatalog.poker.id,
+    // Natywny arkusz stołu nad grą: udostępnianie, powrót do menu, koniec stołu.
+    val panelOpen: Boolean = false,
 )
 
 class HostViewModel(app: Application) : AndroidViewModel(app) {
@@ -81,17 +83,32 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         },
     )
 
+    /**
+     * Ten sam identyfikator dostaje gra w WebView (most `ShokerApp.clientId()`),
+     * więc telefon jest hostem stołu i może też usiąść jako gracz.
+     * Natywny socket nie łączy się już z serwerem: serwer trzyma jedno
+     * połączenie na identyfikator, a stołem steruje teraz gra w WebView.
+     */
+    val clientId: String get() = gameSocket.clientId
+
     init {
         refreshNetwork()
         startPolling()
         if (HostRuntime.state == HostRuntime.State.Running) {
             _ui.update { it.copy(screen = AppScreen.Table) }
-            ensureSocket(HostRuntime.lastStatus.port.takeIf { it > 0 } ?: _ui.value.port)
         }
     }
 
+    fun openPanel() {
+        _ui.update { it.copy(panelOpen = true) }
+    }
+
+    fun closePanel() {
+        _ui.update { it.copy(panelOpen = false) }
+    }
+
     fun goHome() {
-        _ui.update { it.copy(screen = AppScreen.Home, error = null) }
+        _ui.update { it.copy(screen = AppScreen.Home, error = null, panelOpen = false) }
     }
 
     fun openInstructions() {
@@ -100,7 +117,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openTableScreen() {
         if (HostRuntime.state == HostRuntime.State.Running || HostRuntime.state == HostRuntime.State.Starting) {
-            _ui.update { it.copy(screen = AppScreen.Table) }
+            _ui.update { it.copy(screen = AppScreen.Table, error = null, message = null) }
         }
     }
 
@@ -122,7 +139,8 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         rebuildLinks()
     }
 
-    fun createTable() {
+    fun createTable(gameId: String = _ui.value.activeGameId) {
+        _ui.update { it.copy(activeGameId = GameCatalog.find(gameId).id) }
         refreshNetwork()
         if (_ui.value.hostIp == null) {
             _ui.update {
@@ -141,6 +159,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 screen = AppScreen.Booting,
+                panelOpen = false,
                 serverState = HostRuntime.State.Starting,
                 statusText = "Uruchamianie",
                 error = null,
@@ -188,6 +207,7 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update {
             it.copy(
                 screen = AppScreen.Home,
+                panelOpen = false,
                 serverState = HostRuntime.State.Stopped,
                 statusText = "Zatrzymany",
                 playerCount = 0,
@@ -217,6 +237,11 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
 
     fun shareLink() {
         val url = _ui.value.joinUrl ?: return
+        _shareRequests.tryEmit(url)
+    }
+
+    /** Udostępnianie wywołane z gry (przycisk „Wyślij” w lobby). */
+    fun shareUrl(url: String) {
         _shareRequests.tryEmit(url)
     }
 
@@ -276,21 +301,6 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         gameSocket.updateSettings(current.copy(soplica = value.coerceIn(0, 100)))
     }
 
-    private fun ensureSocket(port: Int) {
-        if (port <= 0) return
-        val url = "http://127.0.0.1:$port"
-        if (socketConnectedForSession && socketUrl == url) return
-        val first = socketUrl == null
-        socketUrl = url
-        socketConnectedForSession = true
-        viewModelScope.launch(Dispatchers.IO) {
-            if (first) delay(300)
-            withContext(Dispatchers.Main) {
-                if (socketUrl == url) gameSocket.connect(url)
-            }
-        }
-    }
-
     private fun startPolling() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
@@ -324,10 +334,6 @@ class HostViewModel(app: Application) : AndroidViewModel(app) {
         val best = NetworkAddressFinder.findBestIpv4()
         val port = status.port.takeIf { it > 0 } ?: _ui.value.port
         val portNote = if (polled != null && polled.reachable) polled.portWarning else _ui.value.portNote
-
-        if (HostRuntime.state == HostRuntime.State.Running) {
-            ensureSocket(port)
-        }
 
         val state = HostRuntime.state
         val now = System.currentTimeMillis()

@@ -1,3 +1,4 @@
+import { inApp } from "./app-bridge.js";
 import { drinkNumber, esc, glassesHtml, labelDrinks, pickLine, waitLineFor } from "./format.js";
 import { getLocale, promptText, streetText, t } from "./i18n.js";
 import { settingsHtml } from "./lobby.js";
@@ -194,6 +195,7 @@ export function rosterSheetHtml(state, clientId) {
             t(`lang.${getLocale()}`)
           )}</button>
           <button class="lang-option" type="button" data-sheet="mute" id="sheet-mute"></button>
+          ${inApp ? `<button class="lang-option" type="button" data-sheet="app">${esc(t("sheet.appPanel"))}</button>` : ""}
         </div>
       </div>
     </div>

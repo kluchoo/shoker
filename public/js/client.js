@@ -1,4 +1,5 @@
 import { createAnim } from "./anim.js";
+import { appClientId, appOpenPanel, appShare, inApp } from "./app-bridge.js";
 import { chime, isAudioOn, toggleAudio, unlockAudio } from "./audio.js";
 import { minAllInForEntry } from "./format.js";
 import {
@@ -30,6 +31,7 @@ const queueHud = document.getElementById("queue-hud");
 const dock = document.getElementById("dock");
 
 const clientId = loadId();
+document.body.classList.toggle("in-app", inApp);
 const ctx = {
   state: null,
   overlay,
@@ -163,6 +165,8 @@ document.addEventListener("click", (event) => {
 socket.on("connect", () => {
   net.hidden = true;
   socket.emit("hello", { clientId });
+  // W aplikacji telefon jest hostem stołu, nawet zanim usiądzie do gry.
+  if (inApp) socket.emit("host", {});
 });
 
 socket.on("disconnect", () => {
@@ -218,6 +222,8 @@ sheet.addEventListener("change", (event) => {
 });
 
 function loadId() {
+  const fromApp = appClientId();
+  if (fromApp) return fromApp;
   const key = "shoker-id";
   let id = localStorage.getItem(key);
   if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
@@ -417,6 +423,11 @@ function onSheetClick(event) {
     closeSheet();
     return;
   }
+  if (event.target.closest("[data-sheet='app']")) {
+    closeSheet();
+    appOpenPanel();
+    return;
+  }
   const pref = event.target.closest("[data-sheet='lang'], [data-sheet='mute']");
   if (pref) {
     if (pref.dataset.sheet === "mute") {
@@ -561,6 +572,7 @@ function onClick(event) {
     render();
   }
   if (act === "copy") copyText(button.dataset.url || "");
+  if (act === "app-share") appShare(button.dataset.url || "");
   if (act === "toggle-hand") {
     handHidden = !handHidden;
     if (navigator.vibrate) navigator.vibrate(12);

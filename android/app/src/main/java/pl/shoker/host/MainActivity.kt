@@ -46,7 +46,9 @@ class MainActivity : ComponentActivity() {
             ShokerTheme {
                 ShokerAppNav(
                     state = state,
-                    onCreate = { viewModel.createTable() },
+                    clientId = viewModel.clientId,
+                    onPlay = { game -> viewModel.createTable(game.id) },
+                    onRetry = { viewModel.createTable() },
                     onInstructions = { viewModel.openInstructions() },
                     onResumeTable = { viewModel.openTableScreen() },
                     onBackHome = { viewModel.goHome() },
@@ -54,19 +56,12 @@ class MainActivity : ComponentActivity() {
                     onEnd = { viewModel.endTable() },
                     onCopy = { viewModel.copyLink() },
                     onShare = { viewModel.shareLink() },
+                    onShareUrl = { url -> viewModel.shareUrl(url) },
                     onToggleQr = { viewModel.toggleQr() },
                     onHotspot = { viewModel.openHotspotSettings() },
                     onRefreshNetwork = { viewModel.refreshNetwork() },
-                    onPlayLocal = { viewModel.openLocalGame() },
-                    onStart = { viewModel.startHand() },
-                    onReveal = { viewModel.reveal() },
-                    onNext = { viewModel.nextHand() },
-                    onSkip = { viewModel.skipTurn() },
-                    onKick = { viewModel.kick(it) },
-                    onWinner = { viewModel.pickWinner(it) },
-                    onReorder = { id, dir -> viewModel.reorder(id, dir) },
-                    onBump = { field, delta -> viewModel.bumpSetting(field, delta) },
-                    onSoplica = { viewModel.setSoplica(it) },
+                    onOpenPanel = { viewModel.openPanel() },
+                    onClosePanel = { viewModel.closePanel() },
                 )
             }
         }

@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalTextApi::class)
+
 package pl.shoker.host.ui.theme
 
 import androidx.compose.material3.MaterialTheme
@@ -5,103 +7,141 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import pl.shoker.host.R
 
 /**
- * Mirrors the web client tokens from public/style.css:
- * --bg #090a0d, --accent #f4c56a, --text #f5f7fa, --muted #9aa3b2, --danger #ff5d4a
+ * Te same tokeny co w public/style.css (gra w przeglądarce), żeby natywne
+ * ekrany i gra w WebView wyglądały jak jedna aplikacja.
  */
 object ShokerColors {
-    val bg = Color(0xFF090A0D)
-    val panel = Color(0xC7101218)
-    val panelSolid = Color(0xFF12141C)
-    val line = Color(0x1AFFFFFF)
-    val text = Color(0xFFF5F7FA)
-    val muted = Color(0xFF9AA3B2)
+    val bg = Color(0xFF0B0C10)
+    val surface = Color(0xFF15171D)
+    val surface2 = Color(0xFF1C1F27)
+    val line = Color(0x14FFFFFF)
+    val line2 = Color(0x24FFFFFF)
+    val text = Color(0xFFF3F1EC)
+    val muted = Color(0xFFA3A9B5)
     val accent = Color(0xFFF4C56A)
-    val accentDim = Color(0xFFB8924A)
-    val danger = Color(0xFFFF5D4A)
-    val paper = Color(0xFFEFE4CB)
-    val chip = Color(0xFF1A1D26)
-    val lift = Color(0xFF1C202B)
+    val accentSoft = Color(0x1FF4C56A)
+    val accentInk = Color(0xFF0B0C10)
+    val danger = Color(0xFFE2553F)
+    val dangerSoft = Color(0xFFF28B7E)
+    val safe = Color(0xFF7CC4A4)
+    val felt = Color(0xFF1B3A2E)
+    val feltDeep = Color(0xFF13261E)
+    val feltLight = Color(0xFF22493A)
+    val paper = Color(0xFFF6F3EC)
+    val cardRed = Color(0xFFD6453D)
+    val cardBlack = Color(0xFF16181D)
 
-    // Back-compat aliases used across screens
-    val feltDeep = bg
-    val felt = panelSolid
-    val feltLift = lift
+    // Starsze nazwy, których używają pozostałe ekrany.
+    val panel = surface
+    val panelSolid = surface
+    val chip = surface2
+    val lift = surface2
+    val accentDim = Color(0xFFB8924A)
     val brass = accent
     val brassDim = accentDim
     val ivory = text
     val ivoryMute = muted
     val ember = danger
     val mist = muted
+    val feltLift = surface2
 }
+
+private fun inter(weight: Int) = Font(
+    R.font.inter,
+    weight = FontWeight(weight),
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+)
+
+private fun grotesk(weight: Int) = Font(
+    R.font.space_grotesk,
+    weight = FontWeight(weight),
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+)
+
+val Inter = FontFamily(inter(400), inter(500), inter(600), inter(700), inter(800))
+val SpaceGrotesk = FontFamily(grotesk(400), grotesk(500), grotesk(600), grotesk(700))
 
 private val colors = darkColorScheme(
     primary = ShokerColors.accent,
-    onPrimary = Color(0xFF111318),
+    onPrimary = ShokerColors.accentInk,
     secondary = ShokerColors.text,
-    onSecondary = Color(0xFF111318),
+    onSecondary = ShokerColors.accentInk,
     background = ShokerColors.bg,
     onBackground = ShokerColors.text,
-    surface = ShokerColors.panelSolid,
+    surface = ShokerColors.surface,
     onSurface = ShokerColors.text,
+    surfaceContainerLow = ShokerColors.surface,
     error = ShokerColors.danger,
     onError = ShokerColors.text,
-    outline = ShokerColors.line,
+    outline = ShokerColors.line2,
 )
 
 private val typography = Typography(
     displayLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = SpaceGrotesk,
         fontWeight = FontWeight.Bold,
-        fontSize = 64.sp,
-        lineHeight = 58.sp,
-        letterSpacing = (-2.5).sp,
+        fontSize = 44.sp,
+        lineHeight = 46.sp,
+        letterSpacing = (-1.2).sp,
         color = ShokerColors.text,
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        letterSpacing = (-0.8).sp,
+        fontFamily = SpaceGrotesk,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 34.sp,
+        letterSpacing = (-0.6).sp,
         color = ShokerColors.text,
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
+        fontFamily = SpaceGrotesk,
+        fontWeight = FontWeight.Bold,
+        fontSize = 22.sp,
+        lineHeight = 26.sp,
         letterSpacing = (-0.3).sp,
         color = ShokerColors.text,
     ),
     titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Inter,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
+        lineHeight = 22.sp,
         color = ShokerColors.text,
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Inter,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 24.sp,
         color = ShokerColors.text,
     ),
     bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Inter,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
-        lineHeight = 21.sp,
+        lineHeight = 20.sp,
         color = ShokerColors.muted,
     ),
     labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = Inter,
         fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
-        letterSpacing = (-0.2).sp,
+        fontSize = 16.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = Inter,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        letterSpacing = 1.sp,
     ),
 )
 
